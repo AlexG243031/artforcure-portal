@@ -963,12 +963,40 @@ window.submitWorkForArtist = async function(email){
 };
 
 // ── Image helpers ──
+// Shrinks a photo before upload so it never exceeds Shopify's 25-megapixel limit
+// and loads quickly. Longest side capped at 2500px, saved as JPEG (quality 0.85).
+// Images already small enough are uploaded unchanged. If the browser can't read
+// the file (e.g. some iPhone HEIC photos), the original is uploaded as before.
+const MAX_IMG_DIM = 2500;
+async function shrinkImage(file){
+  try{
+    const bmp = await createImageBitmap(file, {imageOrientation:'from-image'});
+    const w = bmp.width, h = bmp.height, longest = Math.max(w,h);
+    const isJpeg = /jpe?g/i.test(file.type||'');
+    if(longest <= MAX_IMG_DIM && isJpeg && file.size <= 3*1024*1024){ bmp.close&&bmp.close(); return {blob:file, ext:'jpg', type:file.type||'image/jpeg'}; }
+    const scale = Math.min(1, MAX_IMG_DIM/longest);
+    const cw = Math.round(w*scale), ch = Math.round(h*scale);
+    const c = document.createElement('canvas'); c.width=cw; c.height=ch;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle='#ffffff'; ctx.fillRect(0,0,cw,ch); // white behind transparent PNGs
+    ctx.imageSmoothingQuality='high';
+    ctx.drawImage(bmp,0,0,cw,ch); bmp.close&&bmp.close();
+    const blob = await new Promise(res=>c.toBlob(res,'image/jpeg',0.85));
+    if(!blob) throw new Error('toBlob failed');
+    return {blob, ext:'jpg', type:'image/jpeg'};
+  }catch(e){
+    console.warn('shrinkImage: uploading original', e);
+    const raw=file.name||'image.jpg';
+    const ext=(raw.includes('.')?raw.split('.').pop():'jpg').toLowerCase().replace(/[^a-z0-9]/g,'')||'jpg';
+    return {blob:file, ext, type:file.type||'image/jpeg'};
+  }
+}
 window.handleImageFiles = function(files) {
   const imgs=window._pendingImages, rem=4-imgs.length;
   if(rem<=0){alert('Maximum 4 images.');return;}
   Array.from(files).slice(0,rem).forEach(file=>{
     if(!file.type.startsWith('image/')){alert('Image files only.');return;}
-    if(file.size>10*1024*1024){alert(file.name+' is over 10MB.');return;}
+    if(file.size>40*1024*1024){alert(file.name+' is over 40MB.');return;}
     const r=new FileReader();
     r.onload=e=>{imgs.push({file,dataUrl:e.target.result});renderImagePreviews();};
     r.readAsDataURL(file);
@@ -996,16 +1024,15 @@ async function uploadImages(submissionId){
   if(errDiv)errDiv.innerHTML='';
   for(let i=0;i<imgs.length;i++){
     const img=imgs[i];
-    const raw=img.file.name||'image.jpg';
-    const ext=(raw.includes('.')?raw.split('.').pop():'jpg').toLowerCase().replace(/[^a-z0-9]/g,'');
-    const safeName='image_'+(i+1)+'_'+Date.now()+'.'+(ext||'jpg');
-    const path='submissions/'+submissionId+'/'+safeName;
     updateUploadProgress(i,5);
+    const shrunk = await shrinkImage(img.file);
+    const safeName='image_'+(i+1)+'_'+Date.now()+'.'+shrunk.ext;
+    const path='submissions/'+submissionId+'/'+safeName;
     try{
-      const arrayBuf = await img.file.arrayBuffer();
+      const arrayBuf = await shrunk.blob.arrayBuffer();
       const sRef=ref(storage,path);
       updateUploadProgress(i,20);
-      const snap = await uploadBytes(sRef, arrayBuf, {contentType: img.file.type||'image/jpeg'});
+      const snap = await uploadBytes(sRef, arrayBuf, {contentType: shrunk.type});
       updateUploadProgress(i,80);
       const url=await getDownloadURL(snap.ref);
       urls.push({path,url});
@@ -1246,7 +1273,7 @@ window.toggleFrameDesc = function(val){
 window.goStep = function(n){ window._submitState.step=n; renderSubmit(window._submitState); };
 window.handleArtistPhoto = async function(file) {
   if(!file) return;
-  if(file.size > 5*1024*1024) { alert('Photo must be under 5MB.'); return; }
+  if(file.size > 40*1024*1024) { alert('Photo must be under 40MB.'); return; }
   const status = document.getElementById('artist-photo-status');
   if(status) status.textContent = 'Uploading…';
   try {
@@ -1258,10 +1285,10 @@ window.handleArtistPhoto = async function(file) {
     s.artist.website = (document.getElementById('f-website')||{}).value||s.artist.website;
     s.artist.bio = (document.getElementById('f-bio')||{}).value||s.artist.bio;
     const email = s.artist.email.trim()||'unknown';
-    const ext = (file.name.split('.').pop()||'jpg').toLowerCase();
-    const sRef = ref(storage, 'artists/'+email.replace(/[^a-z0-9]/gi,'_')+'/photo.'+ext);
-    const buf = await file.arrayBuffer();
-    const snap = await uploadBytes(sRef, buf, {contentType: file.type||'image/jpeg'});
+    const shrunk = await shrinkImage(file);
+    const sRef = ref(storage, 'artists/'+email.replace(/[^a-z0-9]/gi,'_')+'/photo.'+shrunk.ext);
+    const buf = await shrunk.blob.arrayBuffer();
+    const snap = await uploadBytes(sRef, buf, {contentType: shrunk.type});
     const url = await getDownloadURL(snap.ref);
     s.artist.photoUrl = url;
     // Update preview in place — no full re-render
@@ -2420,7 +2447,7 @@ window.handleEditNewImages=function(files){
   if(rem<=0){alert('Maximum 4 images total.');return;}
   Array.from(files).slice(0,rem).forEach(file=>{
     if(!file.type.startsWith('image/')){alert('Image files only.');return;}
-    if(file.size>10*1024*1024){alert(file.name+' is over 10MB.');return;}
+    if(file.size>40*1024*1024){alert(file.name+' is over 40MB.');return;}
     const r=new FileReader(); r.onload=e=>{window._editNewImages.push({file,dataUrl:e.target.result});renderEditNewPreviews();updateEditImgCount();}; r.readAsDataURL(file);
   });
 };
