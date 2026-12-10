@@ -507,9 +507,16 @@ exports.checkForNewSales = onSchedule(
         : src === 'shopify_draft_order' ? 'Created by Art for Cure staff (Orders tab)'
         : src === 'pos' ? 'Shopify POS'
         : src ? src : 'Unknown';
-      const exFields = ex
-        ? { saleType: 'collect', exhibitionId: ex.id, exhibitionName: ex.name || '', exhibitionEnd: ex.end || '' }
-        : { saleType: 'online' };
+      // Exhibition sale or online sale? If the piece is tagged with where it's shown (showIn),
+      // that decides: it's only an exhibition sale if the piece is tagged for the exhibition running
+      // on the sale date. Untagged (older) pieces fall back to the date rule.
+      const exFieldsFor = (sub) => {
+        const tagged = sub && Array.isArray(sub.showIn) && sub.showIn.length;
+        const isEx = ex && (!tagged || sub.showIn.includes(ex.id));
+        return isEx
+          ? { saleType: 'collect', exhibitionId: ex.id, exhibitionName: ex.name || '', exhibitionEnd: ex.end || '' }
+          : { saleType: 'online' };
+      };
       const buyerPhone = customer.phone || addr.phone || '';
       const buyerAddr = [addr.address1, addr.address2, addr.city, addr.province, addr.zip, addr.country].filter(Boolean).join(', ');
 
@@ -529,6 +536,7 @@ exports.checkForNewSales = onSchedule(
         }
 
         const price = parseFloat(item.price) || 0;
+        const exFields = exFieldsFor(matchedSub);
         try {
           await db.collection('saleEmails').add({
             artistEmail: matchedSub.artist.email,

@@ -456,8 +456,9 @@ function renderTerms(){
   `;
 }
 
-window.adminEditSubmission = function(id){
+window.adminEditSubmission = async function(id){
   const sub=_adminSubs.find(s=>s.id===id); if(!sub)return;
+  window._adminEditExhibitions = await loadExhibitionsList().catch(()=>[]);
   window._adminEditSub=sub;
   window._adminEditOriginalCategory=sub.category;
   window._adminEditContainerId='view-admin';
@@ -465,8 +466,9 @@ window.adminEditSubmission = function(id){
   renderAdminEditForm(sub);
 };
 
-window.adminEditFromArtistView = function(id){
+window.adminEditFromArtistView = async function(id){
   const sub=(window._artistSubs||[]).find(s=>s.id===id); if(!sub)return;
+  window._adminEditExhibitions = await loadExhibitionsList().catch(()=>[]);
   window._adminEditSub=sub;
   window._adminEditOriginalCategory=sub.category;
   window._adminEditContainerId='artist-details';
@@ -514,6 +516,10 @@ function renderAdminEditForm(sub){
         </div>
         <div class="form-row single"><div class="field"><label>Lead Time</label><input id="aep-lead" value="${esc(p.leadTime)}"/></div></div>
       </div>
+      <div class="divider"></div>
+      ${(()=>{ const sel=sub.showIn&&sub.showIn.length?sub.showIn:['online']; const today=new Date().toISOString().slice(0,10);
+        const opts=(window._adminEditExhibitions||[]).filter(e=>sel.includes(e.id)||(!e.closedAt&&(!e.end||e.end>=today)));
+        return showInPickerHtml('aep', opts, sel, false); })()}
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:1.25rem">
         <button class="btn btn-secondary" onclick="cancelAdminEdit()">Cancel</button>
         <button class="btn btn-primary" id="admin-save-edit-btn" onclick="saveAdminEdit('${sub.id}')">Save Changes</button>
@@ -546,6 +552,7 @@ window.selectAdminEditCategory=function(cat){
     numOrder:g('aep-order')!==undefined?g('aep-order'):sub.piece.numOrder,
     leadTime:g('aep-lead')!==undefined?g('aep-lead'):sub.piece.leadTime,
   };
+  if(document.querySelector('.aep-showin')){ const si=readShowIn('aep'); sub.showIn=si.ids; sub.showInNames=si.names; }
   sub.category=cat;
   renderAdminEditForm(sub);
 };
@@ -571,12 +578,14 @@ window.saveAdminEdit=async function(id){
     numOrder:(document.getElementById('aep-order')||{}).value||'',
     leadTime:(document.getElementById('aep-lead')||{}).value||'',
   };
+  const si=readShowIn('aep');
+  if(!si.ids.length){alert('Please tick at least one place this piece will be shown.');btn.disabled=false;btn.textContent='Save Changes';return;}
   const catChanged=newCategory!==window._adminEditOriginalCategory;
   const now=nowStr(), newLog=[...(sub.auditLog||[]),{ts:now,by:'Admin',note:catChanged?`Submission edited by admin (category changed from ${window._adminEditOriginalCategory} to ${newCategory})`:'Submission edited by admin'}];
   try{
-    await updateDoc(doc(db,'submissions',id),{category:newCategory,piece:newPiece,auditLog:newLog});
+    await updateDoc(doc(db,'submissions',id),{category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog});
     if(window._adminEditContainerId==='view-admin'){
-      const updated={...sub,category:newCategory,piece:newPiece,auditLog:newLog};
+      const updated={...sub,category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog};
       _adminSubs=_adminSubs.map(s=>s.id===id?updated:s);
     }
     (window._adminEditReturn||renderAdmin)();
@@ -849,8 +858,9 @@ async function loadCurrentArtistsList(){
       const email = (data.artist?.email||'').toLowerCase().trim();
       const name = data.artist?.name||'';
       if(!email || !name) return;
-      if(!byEmail[email]) byEmail[email] = { name, email, count: 0 };
+      if(!byEmail[email]) byEmail[email] = { name, email, count: 0, shownAt: new Set() };
       byEmail[email].count++;
+      if(!['archived','withdrawn','rejected'].includes(data.status)) (data.showInNames && data.showInNames.length ? data.showInNames : ['Online Gallery']).forEach(n=>byEmail[email].shownAt.add(n));
     });
     const usersSnap = await getDocs(collection(db,'users'));
     const loginByEmail = {};
@@ -877,7 +887,7 @@ async function loadCurrentArtistsList(){
         <div style="cursor:pointer" onclick="viewArtistFromList('${esc(a.email)}')">
           <div class="user-name">${esc(a.name)}</div>
           <div class="user-email">${esc(a.email)} &middot; ${a.count} submission${a.count===1?'':'s'}</div>
-          <div style="margin-top:4px">${loginBadge}${termsBadge}</div>
+          <div style="margin-top:4px">${loginBadge}${termsBadge}${[...a.shownAt].map(n=>' <span class="badge" style="background:#fdf0f7;color:#9b0a5f;border:1px solid #f1b8d8">📍 '+esc(n)+'</span>').join('')}</div>
         </div>
         <div style="display:flex;gap:14px;align-items:center">
           <span class="toggle-btn" style="cursor:pointer" onclick="submitWorkForArtist('${esc(a.email)}')">Submit Work →</span>
@@ -1086,6 +1096,7 @@ function defaultState(){
 }
 
 async function bootSubmitTab(email){
+  window._openExhibitions = await loadOpenExhibitions();
   if(email){
     const profile = await lookupArtistProfile(email);
     const base = defaultState();
@@ -1230,6 +1241,8 @@ function renderSubmit(state){
         <div class="form-row single"><div class="field"><label>Lead Time for Orders</label><input id="p-lead" value="${esc(piece.leadTime)}" placeholder="e.g. 4–6 weeks"/></div></div>
       </div>
       <div class="divider"></div>
+      ${showInPickerHtml('p', window._openExhibitions||[], state.showIn, !_isAdmin)}
+      <div class="divider"></div>
       <div class="card-title" style="border-bottom:none;padding-bottom:0;margin-bottom:.75rem">
         <span class="pink-dot"></span> Images <span id="img-count" class="img-count-badge">${imgCount}/4</span>
       </div>
@@ -1278,7 +1291,7 @@ window.toggleFrameDesc = function(val){
   const w=document.getElementById('frame-desc-wrap'); if(w)w.style.display=val==='Framed'?'':'none';
   const g=document.getElementById('glazed-wrap'); if(g)g.style.display=val==='Framed'?'':'none';
 };
-window.goStep = function(n){ window._submitState.step=n; renderSubmit(window._submitState); };
+window.goStep = function(n){ if(document.querySelector('.p-showin')) window._submitState.showIn=readShowIn('p').ids; window._submitState.step=n; renderSubmit(window._submitState); };
 window.handleArtistPhoto = async function(file) {
   if(!file) return;
   if(file.size > 40*1024*1024) { alert('Photo must be under 40MB.'); return; }
@@ -1350,6 +1363,9 @@ window.doSubmit = async function(){
     leadTime:(document.getElementById('p-lead')||{}).value||'',
   };
   if(!p.name||!p.price||!p.medium||!p.dimensions){alert('Please fill in all required fields (name, price, medium, dimensions).');return;}
+  const showIn=readShowIn('p');
+  if(!showIn.ids.length){alert('Please tick where this piece will be shown (Online Gallery and/or an exhibition).');return;}
+  s.showIn=showIn.ids;
   const btn=document.getElementById('submit-btn');
   btn.disabled=true; btn.textContent='Saving…';
   let docRef;
@@ -1358,7 +1374,8 @@ window.doSubmit = async function(){
 docRef=await addDoc(collection(db,'submissions'),{
       artist:s.artist,category:s.category,piece:p,status:'pending',commission:(s.category==='Sculpture'?30:50),
       submittedAt:now,shopifyId:null,images:[],
-      auditLog:[{ts:now,by:'Artist',note:'Submitted'}],createdAt:serverTimestamp()
+      showIn:showIn.ids,showInNames:showIn.names,
+      auditLog:[{ts:now,by:_isAdmin?'Admin':'Artist',note:'Submitted — shown at: '+showIn.names.join(', ')}],createdAt:serverTimestamp()
     });
   }catch(err){alert('Error saving: '+err.message);btn.disabled=false;btn.textContent='Submit for Review ✓';return;}
   await saveArtistProfile(s.artist);
@@ -1881,6 +1898,45 @@ async function loadExhibitionsList(){
   return (s.exists() && s.data().list) || [];
 }
 async function saveExhibitionsList(list){ await setDoc(doc(db,'settings','exhibitions'), { list }, { merge:true }); }
+
+// ── "Shown at" — where a piece will be shown: the Online Gallery and/or one or more exhibitions.
+// Stored on each submission as showIn (ids: 'online' or an exhibition id) + showInNames (labels).
+const ONLINE_GALLERY = { id:'online', name:'Online Gallery' };
+function showInText(sub){
+  const n = sub && sub.showInNames;
+  return (n && n.length) ? ' &middot; 📍 ' + n.map(x=>esc(x)).join(' + ') : '';
+}
+// Exhibitions still open for submissions (not closed, end date not passed).
+async function loadOpenExhibitions(){
+  try{
+    const today = new Date().toISOString().slice(0,10);
+    return (await loadExhibitionsList()).filter(e => !e.closedAt && (!e.end || e.end >= today))
+      .sort((a,b)=>(a.start||'').localeCompare(b.start||''));
+  }catch(e){
+    console.warn('Could not load exhibitions for the "Shown at" choice (check Firestore rules let signed-in users read settings/exhibitions):', e.message);
+    return [];
+  }
+}
+// Checkbox list. options = [{id,name,start,end}], selected = array of ids.
+function showInPickerHtml(prefix, options, selected, forArtist){
+  const sel = new Set(selected && selected.length ? selected : ['online']);
+  const fmtD = d => d ? new Date(d+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}) : '';
+  return `
+    <div class="card-title" style="border-bottom:none;padding-bottom:0;margin-bottom:.5rem"><span class="pink-dot"></span> Where will this piece be shown?</div>
+    <div class="alert alert-info" style="margin-bottom:0.75rem;font-size:12px">Tick every place this piece will be shown — you can tick more than one.
+      <strong>${forArtist?'Only tick an exhibition if Art for Cure has invited you to submit work for that exhibition.':'Only tick an exhibition if the artist has been invited to submit work for it.'}</strong></div>
+    <div style="display:flex;flex-direction:column;gap:8px;margin-bottom:0.5rem">
+      ${[ONLINE_GALLERY, ...options].map(o=>`
+        <label style="display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer">
+          <input type="checkbox" class="${prefix}-showin" value="${esc(o.id)}" data-name="${esc(o.name||'')}" ${sel.has(o.id)?'checked':''}>
+          <span><strong>${esc(o.name||'')}</strong>${o.start?` <span style="color:var(--gray-text)">(${fmtD(o.start)} – ${fmtD(o.end)})</span>`:''}${o.id!=='online'?' <span style="color:var(--gray-text)">— by invitation only</span>':''}</span>
+        </label>`).join('')}
+    </div>`;
+}
+function readShowIn(prefix){
+  const boxes = [...document.querySelectorAll('.'+prefix+'-showin')].filter(b=>b.checked);
+  return { ids: boxes.map(b=>b.value), names: boxes.map(b=>b.dataset.name) };
+}
 const ukDay = d => d ? new Date(d+'T12:00:00Z').toLocaleDateString('en-GB',{day:'numeric',month:'short',year:'numeric'}) : '';
 
 function exhibitionSaleBadge(s){
@@ -2129,7 +2185,7 @@ function renderOneArtistSubCard(sub, isArchived){
   const stockTotal = pieceStockTotal(sub);
   return `<div class="card" style="border-left:4px solid ${sc}">
       <div class="sub-header">
-        <div><div class="sub-artist">${esc(sub.piece.name)}</div><div class="sub-piece">${esc(sub.artist?.name||'')} &middot; ${sub.category}</div></div>
+        <div><div class="sub-artist">${esc(sub.piece.name)}</div><div class="sub-piece">${esc(sub.artist?.name||'')} &middot; ${sub.category}${showInText(sub)}</div></div>
         <div style="display:flex;flex-direction:column;gap:6px;align-items:flex-end">
           <span class="badge badge-${sub.status}">${sub.status.charAt(0).toUpperCase()+sub.status.slice(1)}</span>
           ${isArchived?`<span class="badge" style="background:var(--gray-bg);color:var(--gray-text);border:1px solid var(--gray-border)">📁 Archived${sub.archivedAt?' '+esc(sub.archivedAt):''}</span>`:(sub.shopifyId?'<span class="shopify-tag">Live on Shopify</span>':'')}
@@ -2606,7 +2662,7 @@ function renderAdmin(){
       <div class="sub-header">
         <div>
           <div class="sub-artist">${esc(sub.artist.name)}</div>
-          <div class="sub-piece">${esc(sub.piece.name)} · ${sub.category}</div>
+          <div class="sub-piece">${esc(sub.piece.name)} · ${sub.category}${showInText(sub)}</div>
           <div class="sub-meta">
             <div class="sub-meta-item"><strong>${fmt(price)}</strong> asking</div>
             <div class="sub-meta-item"><strong>${fmt(cos)}</strong> cost of sale</div>
@@ -3351,7 +3407,7 @@ async function pushToShopify(sub) {
     vendor: 'Art For Cure',
     status: 'draft',
     product_type: sub.category,
-    tags: ['Art for Cure', sub.category, sub.piece.edition, sub.artist.name].filter(Boolean).join(', '),
+    tags: ['Art for Cure', sub.category, sub.piece.edition, sub.artist.name, ...(sub.showInNames||[])].filter(Boolean).join(', '),
     variants: [{
       price: price.toFixed(2),
       inventory_management: trackInventory ? 'shopify' : null,
