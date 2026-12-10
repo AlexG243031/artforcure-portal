@@ -1010,3 +1010,28 @@ exports.artistSignup = onCall(
     return { status: 'created' };
   }
 );
+
+// ─────────────────────────────────────────
+// CALLABLE: a signed-in artist agrees to the current Terms for Artists
+// (shown by the portal when their recorded termsVersion is out of date).
+// ─────────────────────────────────────────
+exports.acceptTerms = onCall(
+  { region: 'europe-west2' },
+  async (request) => {
+    if (!request.auth) throw new HttpsError('unauthenticated', 'Please sign in first.');
+    const termsVersion = String((request.data || {}).termsVersion || '').slice(0, 20);
+    if (!termsVersion) throw new HttpsError('invalid-argument', 'Missing terms version.');
+    const uid = request.auth.uid;
+    const email = String(request.auth.token.email || '').toLowerCase();
+    const db = admin.firestore();
+    const acceptedAtStr = portalNowStr();
+    await db.collection('users').doc(uid).set({ termsVersion, termsAcceptedAt: acceptedAtStr }, { merge: true });
+    await db.collection('artistSignups').add({
+      uid, email, name: request.auth.token.name || '', termsVersion,
+      acceptedAt: admin.firestore.FieldValue.serverTimestamp(), acceptedAtStr,
+      outcome: 'reaccepted_at_login',
+    });
+    console.log(`acceptTerms: ${email} agreed to terms ${termsVersion}`);
+    return { ok: true };
+  }
+);

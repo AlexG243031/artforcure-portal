@@ -320,6 +320,7 @@ import { initializeApp, getApps } from "https://www.gstatic.com/firebasejs/10.12
 import { getFirestore, collection, addDoc, getDocs, getDoc, doc, updateDoc, setDoc, deleteDoc, query, where, orderBy, serverTimestamp, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-firestore.js";
 import { getStorage, ref, uploadBytes, getDownloadURL } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-storage.js";
 import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged, createUserWithEmailAndPassword, sendPasswordResetEmail } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+import { getFunctions, httpsCallable } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCvrAP7gRxzrt-OJKFPMr0ezEY9H4Xw55o",
@@ -333,6 +334,7 @@ const app = getApps().length ? getApps()[0] : initializeApp(firebaseConfig);
 const db = getFirestore(app);
 const storage = getStorage(app);
 const auth = getAuth(app);
+const functionsEU = getFunctions(app, 'europe-west2');
 const secondaryApp = initializeApp(firebaseConfig, 'onboarding');
 const secondaryAuth = getAuth(secondaryApp);
 
@@ -852,7 +854,9 @@ async function loadCurrentArtistsList(){
     });
     const usersSnap = await getDocs(collection(db,'users'));
     const loginByEmail = {};
-    usersSnap.forEach(d=>{ const u=d.data(); if(u.email) loginByEmail[u.email.toLowerCase().trim()] = u.lastLoginAt||null; });
+    const termsByEmail = {};
+    usersSnap.forEach(d=>{ const u=d.data(); if(u.email){ loginByEmail[u.email.toLowerCase().trim()] = u.lastLoginAt||null; termsByEmail[u.email.toLowerCase().trim()] = u.termsVersion||''; } });
+    const currentTerms = (window.AFC_TERMS||{}).version || '';
 
     const artists = Object.values(byEmail).sort((a,b)=>a.name.localeCompare(b.name));
     if(!artists.length){ el.innerHTML = '<div class="empty-state"><h3>No artists yet.</h3></div>'; return; }
@@ -864,12 +868,16 @@ async function loadCurrentArtistsList(){
         : lastLogin
           ? '<span class="badge badge-approved">Last login: '+esc(lastLogin)+'</span>'
           : '<span class="badge badge-pending">Login created, not signed in yet</span>';
+      const termsBadge = !hasLoggedIn ? ''
+        : termsByEmail[a.email] === currentTerms
+          ? ' <span class="badge badge-approved">Current terms agreed</span>'
+          : ' <span class="badge badge-pending">Current terms not yet agreed</span>';
       return `
       <div class="user-row">
         <div style="cursor:pointer" onclick="viewArtistFromList('${esc(a.email)}')">
           <div class="user-name">${esc(a.name)}</div>
           <div class="user-email">${esc(a.email)} &middot; ${a.count} submission${a.count===1?'':'s'}</div>
-          <div style="margin-top:4px">${loginBadge}</div>
+          <div style="margin-top:4px">${loginBadge}${termsBadge}</div>
         </div>
         <div style="display:flex;gap:14px;align-items:center">
           <span class="toggle-btn" style="cursor:pointer" onclick="submitWorkForArtist('${esc(a.email)}')">Submit Work →</span>
@@ -3508,17 +3516,75 @@ async function fetchUserRoleInfo(uid) {
     if(userDoc.exists()) {
       const r = userDoc.data();
       console.log('User role:', r.role, 'trustee:', !!r.trustee);
-      return { role: r.role || 'artist', trustee: !!r.trustee };
+      return { role: r.role || 'artist', trustee: !!r.trustee, termsVersion: r.termsVersion || '' };
     }
     console.warn('No user doc found for uid:', uid);
   } catch(e) { console.error('fetchUserRoleInfo error:', e); }
-  return { role: 'artist', trustee: false };
+  return { role: 'artist', trustee: false, termsVersion: '' };
 }
+
+// ─────────────────────────────────────────
+// TERMS RE-ACCEPTANCE — an artist whose recorded termsVersion differs from the
+// current version in terms.js must agree to the current terms before using the portal.
+// Acceptance is recorded by the acceptTerms Cloud Function (users doc + artistSignups log).
+// ─────────────────────────────────────────
+function showTermsGate(){
+  const T = window.AFC_TERMS || { intro:'', items:[] };
+  document.getElementById('terms-gate')?.remove();
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-bg';
+  wrap.id = 'terms-gate';
+  wrap.style.zIndex = '1000';
+  wrap.innerHTML = `
+    <div class="modal" style="max-width:720px">
+      <div style="text-align:center;margin-bottom:1rem"><img src="https://submit.artforcure.org.uk/AFC1.png" alt="Art for Cure" style="height:50px"/></div>
+      <h2 style="text-align:center">We've updated our Terms for Artists</h2>
+      <p style="text-align:center">Our terms now cover our exhibitions as well as the Online Gallery. Please read them and confirm you agree to continue using the artist portal.</p>
+      <div style="border:1px solid var(--gray-border);border-radius:10px;padding:1rem 1.25rem;max-height:45vh;overflow-y:auto;margin-bottom:1rem">
+        ${T.items.map(([title,text])=>`
+          <div style="margin-bottom:1rem;">
+            <div style="font-weight:700;color:var(--dark);margin-bottom:3px;">${title}</div>
+            <div style="font-size:14px;color:var(--gray-text);line-height:1.6;">${text}</div>
+          </div>`).join('')}
+      </div>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:14px;cursor:pointer">
+        <input type="checkbox" id="terms-gate-agree" style="margin-top:3px">
+        <span>I have read and agree to the Art for Cure Terms for Artists (Online Gallery &amp; Exhibitions).</span>
+      </label>
+      <div id="terms-gate-msg" style="margin-top:0.75rem"></div>
+      <div class="modal-actions">
+        <button class="btn btn-secondary" onclick="termsGateSignOut()">Sign out</button>
+        <button class="btn btn-primary" id="terms-gate-btn" onclick="acceptTermsGate()">I agree — continue</button>
+      </div>
+    </div>`;
+  document.body.appendChild(wrap);
+}
+window.termsGateSignOut = async function(){
+  document.getElementById('terms-gate')?.remove();
+  try{ await signOut(auth); }catch(e){ console.error(e); }
+};
+window.acceptTermsGate = async function(){
+  const msg = document.getElementById('terms-gate-msg');
+  if(!document.getElementById('terms-gate-agree').checked){
+    msg.innerHTML = '<div class="alert alert-danger" style="margin:0">Please tick the box to confirm you agree to the terms.</div>';
+    return;
+  }
+  const btn = document.getElementById('terms-gate-btn');
+  btn.disabled = true; btn.textContent = 'Saving…';
+  try{
+    await httpsCallable(functionsEU, 'acceptTerms')({ termsVersion: (window.AFC_TERMS||{}).version || '' });
+    document.getElementById('terms-gate')?.remove();
+  }catch(e){
+    console.error('acceptTerms failed:', e);
+    msg.innerHTML = '<div class="alert alert-danger" style="margin:0">Sorry, we could not record your agreement. Please try again, or contact belinda@artforcure.org.uk.</div>';
+    btn.disabled = false; btn.textContent = 'I agree — continue';
+  }
+};
 
 onAuthStateChanged(auth, async (user) => {
   if(user) {
     _currentUser = user;
-    const { role, trustee } = await fetchUserRoleInfo(user.uid);
+    const { role, trustee, termsVersion } = await fetchUserRoleInfo(user.uid);
     _isAdmin = role==='admin' || role==='superadmin';
     _isTrustee = !!trustee; // independent flag — layers on top of role, so an admin can also be a trustee
     const isPureTrustee = _isTrustee && !_isAdmin;
@@ -3574,7 +3640,12 @@ onAuthStateChanged(auth, async (user) => {
     else if(!_isAdmin) showTab('submit');
     else showTab('admin');
 
+    // Artists must agree to the current terms before carrying on (admins and trustees are not asked)
+    const currentTerms = (window.AFC_TERMS||{}).version || '';
+    if(!_isAdmin && !_isTrustee && currentTerms && termsVersion !== currentTerms) showTermsGate();
+
   } else {
+    document.getElementById('terms-gate')?.remove();
     _currentUser = null;
     _isAdmin = false;
     _isTrustee = false;
