@@ -2022,6 +2022,12 @@ window.loadExhibitionsAdmin = async function(){
         <div class="page-sub" style="margin-bottom:0.75rem">Marks the ${AFC_EXISTING_GALLERY_HANDLES.length} artist collections already on the Gallery page as "Online Gallery", so the automatic artist list on that page includes them. Only needs doing once; safe to repeat.</div>
         <button class="btn btn-secondary btn-sm" id="afc-tag-existing-btn" onclick="tagExistingGalleryArtists()">Mark existing Gallery artists as Online Gallery</button>
         <div id="afc-tag-existing-log" style="margin-top:0.5rem;font-size:13px"></div>
+      </div>
+      <div class="card" style="margin-top:1rem">
+        <div class="sub-artist" style="margin-bottom:0.4rem">One-off check: older artist collections</div>
+        <div class="page-sub" style="margin-bottom:0.75rem">Reports, for each of the ${AFC_EXISTING_GALLERY_HANDLES.length} older artist collections, which template it uses, whether it has a bio and photo (on the collection, in the portal, and in its old template), and how its pieces are chosen. Changes nothing.</div>
+        <button class="btn btn-secondary btn-sm" id="afc-audit-btn" onclick="auditOlderCollections()">Check older collections</button>
+        <div id="afc-audit-out" style="margin-top:0.75rem;font-size:13px"></div>
       </div>`;
   }catch(e){ v.innerHTML = `<div class="alert alert-danger">Error: ${e.message}</div>`; }
 };
@@ -2490,6 +2496,77 @@ window.tagExistingGalleryArtists = async function(){
   }
   if(out) out.innerHTML = `<div style="color:#2a7a50">✓ ${ok} of ${AFC_EXISTING_GALLERY_HANDLES.length} existing artist collections marked as Online Gallery.</div>`+lines.map(l=>'<div style="color:var(--danger)">'+esc(l)+'</div>').join('');
   if(btn){ btn.disabled = false; btn.textContent = 'Mark existing Gallery artists as Online Gallery'; }
+};
+// One-off, read-only: audit the older artist collections before converting them to the shared "artist" template.
+function afcTemplateFacts(raw){
+  // Shopify JSON templates may start with a /* ... */ comment.
+  const txt = String(raw||'').replace(/^\s*\/\*[\s\S]*?\*\/\s*/, '');
+  let j; try{ j = JSON.parse(txt); }catch(e){ return { ok:false }; }
+  let images = 0, bestWords = 0;
+  const walk = v => {
+    if(typeof v === 'string'){
+      if(/^shopify:\/\/shop_images\//.test(v)) images++;
+      else { const w = v.replace(/<[^>]*>/g,' ').trim().split(/\s+/).filter(Boolean).length; if(w > bestWords) bestWords = w; }
+    } else if(v && typeof v === 'object'){ Object.values(v).forEach(walk); }
+  };
+  Object.values(j.sections||{}).forEach(sec => { walk(sec.settings||{}); Object.values(sec.blocks||{}).forEach(b => walk(b.settings||{})); });
+  return { ok:true, images, bestWords };
+}
+window.auditOlderCollections = async function(){
+  const out = document.getElementById('afc-audit-out'), btn = document.getElementById('afc-audit-btn');
+  btn.disabled = true; btn.textContent = 'Checking…'; out.innerHTML = '<div style="color:var(--gray-text)">Working — about a minute…</div>';
+  const words = h => String(h||'').replace(/<[^>]*>/g,' ').trim().split(/\s+/).filter(Boolean).length;
+  // Portal profiles, matched by name.
+  const profiles = {};
+  try{ (await getDocs(collection(db,'artists'))).forEach(d => { const a = d.data(); if(a.name) profiles[String(a.name).trim().toLowerCase()] = a; }); }catch(e){}
+  // Live theme, for reading each old template file.
+  let themeId = null, themeNote = '';
+  try{
+    const t = await shopifyGraphQL(`{ themes(first: 1, roles: [MAIN]) { nodes { id name } } }`);
+    themeId = t.themes.nodes[0] && t.themes.nodes[0].id;
+  }catch(e){ themeNote = 'Old templates could not be read (the Shopify key has no theme access).'; }
+  const rows = [];
+  for(const h of AFC_EXISTING_GALLERY_HANDLES){
+    const r = { handle: h };
+    try{
+      const d = await shopifyGraphQL(`query q($q: String!) { collections(first: 5, query: $q) { nodes { id handle title templateSuffix descriptionHtml image { url } ruleSet { rules { column condition } } productsCount { count } } } }`, { q: 'handle:'+h });
+      const c = d.collections.nodes.find(n => n.handle === h);
+      if(!c){ r.err = 'collection not found'; rows.push(r); continue; }
+      r.title = c.title; r.template = c.templateSuffix || '(Default collection)';
+      r.kind = c.ruleSet ? 'automatic' : 'hand-picked'; r.pieces = c.productsCount ? c.productsCount.count : '?';
+      r.collBio = words(c.descriptionHtml); r.collPhoto = !!c.image;
+      const p = profiles[String(c.title).trim().toLowerCase()];
+      r.portal = !!p; r.portalBio = p ? words(p.bio) : 0; r.portalPhoto = !!(p && p.photoUrl);
+      if(themeId && c.templateSuffix && c.templateSuffix !== 'artist'){
+        try{
+          const fn = 'templates/collection.'+c.templateSuffix+'.json';
+          const f = await shopifyGraphQL(`query f($id: ID!, $fn: [String!]) { theme(id: $id) { files(filenames: $fn, first: 1) { nodes { filename body { ... on OnlineStoreThemeFileBodyText { content } } } } } }`, { id: themeId, fn: [fn] });
+          const node = f.theme.files.nodes[0];
+          r.tpl = node && node.body && node.body.content ? afcTemplateFacts(node.body.content) : { ok:false };
+        }catch(e){ r.tpl = { ok:false }; if(!themeNote) themeNote = 'Old templates could not be read: '+e.message; }
+      }
+    }catch(e){ r.err = e.message; }
+    rows.push(r);
+  }
+  const yn = b => b ? 'yes' : '—';
+  const tplTxt = r => r.template==='artist' ? 'already shared' : !r.tpl ? '—' : !r.tpl.ok ? 'unreadable' : (r.tpl.bestWords+' words, '+r.tpl.images+' image'+(r.tpl.images===1?'':'s'));
+  const lines = ['Handle\tTitle\tTemplate\tPieces\tHow chosen\tCollection bio (words)\tCollection photo\tIn portal\tPortal bio (words)\tPortal photo\tOld template content'];
+  rows.forEach(r => lines.push(r.err ? r.handle+'\tERROR: '+r.err : [r.handle,r.title,r.template,r.pieces,r.kind,r.collBio,yn(r.collPhoto),yn(r.portal),r.portalBio,yn(r.portalPhoto),tplTxt(r)].join('\t')));
+  const text = lines.join('\n') + (themeNote ? '\n\nNote: '+themeNote : '');
+  window._afcAuditText = text;
+  out.innerHTML = `${themeNote?'<div class="alert alert-warn" style="font-size:12px">'+esc(themeNote)+'</div>':''}
+    <div style="overflow-x:auto"><table style="border-collapse:collapse;font-size:12px;width:100%">
+      <tr>${['Collection','Template','Pieces','Chosen','Coll. bio','Coll. photo','Portal bio','Portal photo','Old template'].map(x=>'<th style="text-align:left;padding:4px 6px;border-bottom:1px solid var(--gray-border)">'+x+'</th>').join('')}</tr>
+      ${rows.map(r => r.err ? `<tr><td style="padding:4px 6px">${esc(r.handle)}</td><td colspan="8" style="padding:4px 6px;color:var(--danger)">${esc(r.err)}</td></tr>` :
+        `<tr><td style="padding:4px 6px">${esc(r.title)}<div style="color:var(--gray-text)">${esc(r.handle)}</div></td><td style="padding:4px 6px">${esc(r.template)}</td><td style="padding:4px 6px">${esc(r.pieces)}</td><td style="padding:4px 6px">${esc(r.kind)}</td><td style="padding:4px 6px">${r.collBio||'—'}</td><td style="padding:4px 6px">${yn(r.collPhoto)}</td><td style="padding:4px 6px">${r.portal?(r.portalBio||'—'):'not in portal'}</td><td style="padding:4px 6px">${yn(r.portalPhoto)}</td><td style="padding:4px 6px">${esc(tplTxt(r))}</td></tr>`).join('')}
+    </table></div>
+    <button class="btn btn-primary btn-sm" style="margin-top:0.75rem" onclick="copyAuditResults()">Copy results</button>`;
+  btn.disabled = false; btn.textContent = 'Check older collections';
+};
+window.copyAuditResults = async function(){
+  const t = window._afcAuditText || '';
+  try{ await navigator.clipboard.writeText(t); alert('Results copied — paste them into the chat with Ctrl+V.'); }
+  catch(e){ prompt('Copy the results below (Ctrl+C):', t); }
 };
 window.copyArtistBio = async function(){
   const bio = (window._artistBioProfile||{}).bio||'';
