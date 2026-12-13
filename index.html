@@ -2028,6 +2028,17 @@ window.loadExhibitionsAdmin = async function(){
         <div class="page-sub" style="margin-bottom:0.75rem">Reports, for each of the ${AFC_EXISTING_GALLERY_HANDLES.length} older artist collections, which template it uses, whether it has a bio and photo (on the collection, in the portal, and in its old template), and how its pieces are chosen. Changes nothing.</div>
         <button class="btn btn-secondary btn-sm" id="afc-audit-btn" onclick="auditOlderCollections()">Check older collections</button>
         <div id="afc-audit-out" style="margin-top:0.75rem;font-size:13px"></div>
+      </div>
+      <div class="card" style="margin-top:1rem">
+        <div class="sub-artist" style="margin-bottom:0.4rem">One-off: convert older artist collections to the shared template</div>
+        <div class="page-sub" style="margin-bottom:0.75rem">Switches each older collection to the shared "artist" template. The live bio and photo are kept; a missing bio or photo is filled from the portal. Bios agreed on 13 Dec are applied (Jeremy Moulsdale, Gill Edwards, Theronda Hoffman take the portal bio; Carol Peace, Designs on Metal, Brigitte Girling copy the live bio into the portal). The portal button then manages each converted collection like any new one. Each old template stays in the theme, and "Switch back" restores the old template and bio.</div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+          <select id="afc-conv-handle" style="padding:6px 8px;border:1px solid var(--gray-border);border-radius:6px">${AFC_EXISTING_GALLERY_HANDLES.map(h=>'<option value="'+h+'">'+h+'</option>').join('')}</select>
+          <button class="btn btn-secondary btn-sm" onclick="afcConvertOne()">Convert this one</button>
+          <button class="btn btn-secondary btn-sm" onclick="afcRevertOne()">Switch back</button>
+          <button class="btn btn-primary btn-sm" id="afc-conv-all-btn" onclick="afcConvertAll()">Convert all remaining</button>
+        </div>
+        <div id="afc-conv-log" style="margin-top:0.75rem;font-size:13px"></div>
       </div>`;
   }catch(e){ v.innerHTML = `<div class="alert alert-danger">Error: ${e.message}</div>`; }
 };
@@ -2567,6 +2578,83 @@ window.copyAuditResults = async function(){
   const t = window._afcAuditText || '';
   try{ await navigator.clipboard.writeText(t); alert('Results copied — paste them into the chat with Ctrl+V.'); }
   catch(e){ prompt('Copy the results below (Ctrl+C):', t); }
+};
+// One-off: convert the older artist collections to the shared "artist" template (decisions agreed 13 Dec 2026).
+const AFC_CONV_PORTAL_WINS = ['jeremy-moulsdale','gill-edwards-spring','gill-edwards','theronda-hoffman'];
+const AFC_CONV_LIVE_WINS = ['carol-peace','designs-on-metal','brigitte-girling'];
+// Artists who haven't logged in to create their portal profile yet: wait on these.
+const AFC_CONV_WAIT = ['carly-gilliatt','fanie-buys'];
+const AFC_CONV_IMAGE_OVERRIDE = { 'frankie-atkinson': 'https://artforcure.org.uk/cdn/shop/files/IMG_5391.jpg' };
+function afcHtmlToText(html){
+  const h = String(html||'').replace(/<br\s*\/?>/gi,'\n').replace(/<\/(p|div|h[1-6]|li)>/gi,'\n\n');
+  const t = new DOMParser().parseFromString(h,'text/html').body.textContent || '';
+  return t.split('\n').map(l=>l.trim()).join('\n').replace(/\n{3,}/g,'\n\n').trim();
+}
+async function afcAllProfilesByName(){
+  const m = {};
+  (await getDocs(collection(db,'artists'))).forEach(d => { const a = d.data(); if(a.name) m[String(a.name).trim().toLowerCase()] = { id: d.id, ...a }; });
+  return m;
+}
+async function afcGetCollection(h){
+  const d = await shopifyGraphQL(`query q($q: String!) { collections(first: 5, query: $q) { nodes { id handle title templateSuffix descriptionHtml image { url } } } }`, { q: 'handle:'+h });
+  return d.collections.nodes.find(n => n.handle === h) || null;
+}
+async function afcConvertHandle(h, profiles, say){
+  if(AFC_CONV_WAIT.includes(h)){ say(`– ${esc(h)}: waiting for the artist to create their portal profile — skipped`); return; }
+  const c = await afcGetCollection(h);
+  if(!c){ say(`✗ ${esc(h)}: collection not found`, 'err'); return; }
+  if(c.templateSuffix === 'artist'){ say(`– ${esc(c.title)}: already on the shared template`); return; }
+  const p = profiles[String(c.title).trim().toLowerCase()] || null;
+  const notes = [];
+  const input = { id: c.id, templateSuffix: 'artist' };
+  const liveText = afcHtmlToText(c.descriptionHtml);
+  if(AFC_CONV_PORTAL_WINS.includes(h) && p && (p.bio||'').trim()){ input.descriptionHtml = afcBioToHtml(p.bio); notes.push('portal bio used'); }
+  else if(!liveText && p && (p.bio||'').trim()){ input.descriptionHtml = afcBioToHtml(p.bio); notes.push('bio filled from portal'); }
+  else if(!liveText){ notes.push('NO BIO anywhere'); }
+  if(!c.image){
+    const src = (p && p.photoUrl) || AFC_CONV_IMAGE_OVERRIDE[h];
+    if(src){ input.image = { src, altText: c.title }; notes.push((p && p.photoUrl) ? 'photo filled from portal' : 'photo taken from old page'); }
+    else notes.push('NO PHOTO anywhere');
+  }
+  // Record what was there, so "Switch back" can restore it.
+  await setDoc(doc(db,'afc_conversion_log',h), { handle: h, title: c.title, oldTemplate: c.templateSuffix || '', oldDescriptionHtml: c.descriptionHtml || '', convertedAt: nowStr() });
+  const d = await shopifyGraphQL(`mutation u($input: CollectionInput!) { collectionUpdate(input: $input) { collection { id handle } userErrors { field message } } }`, { input });
+  const ue = d.collectionUpdate.userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+  if(p){
+    const upd = { shopifyCollections: { ...(p.shopifyCollections||{}), online: { id: c.id, handle: c.handle, name: ONLINE_GALLERY.name } }, lastEditedBy: 'admin', updatedAt: nowStr() };
+    if(AFC_CONV_LIVE_WINS.includes(h) && liveText){ upd.bio = liveText; notes.push('live bio copied into portal'); }
+    await updateDoc(doc(db,'artists',p.id), upd);
+  } else notes.push('no portal profile');
+  say(`✓ ${esc(c.title)}: switched from "${esc(c.templateSuffix||'Default collection')}"${notes.length?' — '+esc(notes.join(', ')):''} · <a href="https://artforcure.org.uk/collections/${esc(c.handle)}" target="_blank" rel="noopener">view</a>`, notes.some(n=>/^NO /.test(n)) ? 'err' : 'ok');
+}
+function afcConvSay(){
+  const log = document.getElementById('afc-conv-log');
+  return (t, cls) => { log.innerHTML += `<div style="color:${cls==='err'?'var(--danger)':cls==='ok'?'#2a7a50':'var(--gray-text)'}">${t}</div>`; };
+}
+window.afcConvertOne = async function(){
+  const h = document.getElementById('afc-conv-handle').value; const say = afcConvSay();
+  try{ await afcConvertHandle(h, await afcAllProfilesByName(), say); }catch(e){ say(`✗ ${esc(h)}: ${esc(e.message)}`, 'err'); }
+};
+window.afcConvertAll = async function(){
+  if(!confirm('Convert every remaining older artist collection to the shared template?')) return;
+  const btn = document.getElementById('afc-conv-all-btn'); btn.disabled = true; btn.textContent = 'Working…';
+  const say = afcConvSay(); const profiles = await afcAllProfilesByName();
+  for(const h of AFC_EXISTING_GALLERY_HANDLES){ try{ await afcConvertHandle(h, profiles, say); }catch(e){ say(`✗ ${esc(h)}: ${esc(e.message)}`, 'err'); } }
+  say('Finished.'); btn.disabled = false; btn.textContent = 'Convert all remaining';
+};
+window.afcRevertOne = async function(){
+  const h = document.getElementById('afc-conv-handle').value; const say = afcConvSay();
+  try{
+    const snap = await getDoc(doc(db,'afc_conversion_log',h));
+    if(!snap.exists()){ say(`✗ ${esc(h)}: no record of a conversion to undo`, 'err'); return; }
+    const L = snap.data(); const c = await afcGetCollection(h); if(!c) throw new Error('collection not found');
+    const d = await shopifyGraphQL(`mutation u($input: CollectionInput!) { collectionUpdate(input: $input) { collection { id } userErrors { field message } } }`,
+      { input: { id: c.id, templateSuffix: L.oldTemplate || null, descriptionHtml: L.oldDescriptionHtml || '' } });
+    const ue = d.collectionUpdate.userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+    const p = (await afcAllProfilesByName())[String(c.title).trim().toLowerCase()];
+    if(p){ const sc = { ...(p.shopifyCollections||{}) }; if(sc.online) sc.online = { ...sc.online, adopted: true }; await updateDoc(doc(db,'artists',p.id), { shopifyCollections: sc }); }
+    say(`✓ ${esc(c.title)}: switched back to "${esc(L.oldTemplate||'Default collection')}" with its old bio.`, 'ok');
+  }catch(e){ say(`✗ ${esc(h)}: ${esc(e.message)}`, 'err'); }
 };
 window.copyArtistBio = async function(){
   const bio = (window._artistBioProfile||{}).bio||'';
