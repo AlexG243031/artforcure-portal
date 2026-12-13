@@ -2002,10 +2002,44 @@ window.loadExhibitionsAdmin = async function(){
           </div>
           <div style="margin-top:1rem;display:flex;gap:8px;flex-wrap:wrap">
             <button class="btn btn-primary btn-sm" onclick="openCloseExhibition('${ex.id}')">${ex.closedAt?'Review uncollected pieces':'Close exhibition'}</button>
+            <button class="btn btn-secondary btn-sm" onclick="document.getElementById('exh-edit-${ex.id}').style.display=''">✎ Edit dates</button>
             <button class="btn btn-danger btn-sm" onclick="deleteExhibition('${ex.id}')">Delete</button>
           </div>
-        </div>`).join('') : '<div class="empty-state"><h3>No exhibitions yet.</h3></div>'}`;
+          <div id="exh-edit-${ex.id}" style="display:none;margin-top:1rem;border-top:1px solid var(--gray-border);padding-top:1rem">
+            <div class="detail-grid">
+              <div class="field"><label>First day</label><input id="exh-edit-start-${ex.id}" type="date" value="${esc(ex.start||'')}"/></div>
+              <div class="field"><label>Last day</label><input id="exh-edit-end-${ex.id}" type="date" value="${esc(ex.end||'')}"/></div>
+            </div>
+            <div style="font-size:12px;color:var(--gray-text);margin-top:0.5rem">The name can't be changed here: artists' pieces, Shopify tags and artist collections are matched on the exact name "${esc(ex.name)}". Sales already recorded keep their current exhibition tag; the new dates apply to sales from now on.</div>
+            <div style="margin-top:0.75rem;display:flex;gap:8px">
+              <button class="btn btn-primary btn-sm" onclick="saveExhibitionDates('${ex.id}')">Save dates</button>
+              <button class="btn btn-secondary btn-sm" onclick="document.getElementById('exh-edit-${ex.id}').style.display='none'">Cancel</button>
+            </div>
+          </div>
+        </div>`).join('') : '<div class="empty-state"><h3>No exhibitions yet.</h3></div>'}
+      <div class="card" style="margin-top:1rem">
+        <div class="sub-artist" style="margin-bottom:0.4rem">One-off setup: existing Gallery artists</div>
+        <div class="page-sub" style="margin-bottom:0.75rem">Marks the ${AFC_EXISTING_GALLERY_HANDLES.length} artist collections already on the Gallery page as "Online Gallery", so the automatic artist list on that page includes them. Only needs doing once; safe to repeat.</div>
+        <button class="btn btn-secondary btn-sm" id="afc-tag-existing-btn" onclick="tagExistingGalleryArtists()">Mark existing Gallery artists as Online Gallery</button>
+        <div id="afc-tag-existing-log" style="margin-top:0.5rem;font-size:13px"></div>
+      </div>`;
   }catch(e){ v.innerHTML = `<div class="alert alert-danger">Error: ${e.message}</div>`; }
+};
+
+window.saveExhibitionDates = async function(id){
+  const start=document.getElementById('exh-edit-start-'+id).value, end=document.getElementById('exh-edit-end-'+id).value;
+  if(!start||!end){ alert('Please enter a first day and last day.'); return; }
+  if(end<start){ alert('The last day is before the first day.'); return; }
+  try{
+    const list = await loadExhibitionsList();
+    const ex = list.find(e=>e.id===id); if(!ex){ alert('Exhibition not found.'); return; }
+    const clash = list.find(e=>e.id!==id && e.start<=end && start<=e.end);
+    if(clash && !confirm(`These dates overlap "${clash.name}". Sales in the overlap will be tagged to whichever is listed first. Continue?`)) return;
+    ex.history = [...(ex.history||[]), { ts: nowStr(), from: (ex.start||'')+' – '+(ex.end||''), to: start+' – '+end }];
+    ex.start = start; ex.end = end; ex.updatedAt = nowStr();
+    await saveExhibitionsList(list);
+    loadExhibitionsAdmin();
+  }catch(e){ alert('Error: '+e.message); }
 };
 
 window.addExhibition = async function(){
@@ -2291,9 +2325,172 @@ async function renderArtistBioPanel(email, name){
       ${bio?`<button class="btn btn-secondary btn-sm" onclick="copyArtistBio()">📋 Copy bio</button>`:''}
       <button class="btn btn-primary btn-sm" onclick="editArtistBio()">✎ Edit bio</button>
     </div>
-    <div style="font-size:12px;color:var(--gray-text);margin-top:0.75rem">Changing the bio here does not update Shopify — use <strong>Copy bio</strong> and paste it into the artist's page in the Shopify theme editor.</div>
+    <div style="font-size:12px;color:var(--gray-text);margin-top:0.75rem">Changing the bio here does not update Shopify by itself — once you're happy with it, use <strong>Shopify collections</strong> below to create or update the artist's collections.</div>
+  </div>
+  <div id="artist-shopify-card"><div class="loading-state"><div class="spinner"></div> Checking Shopify collections…</div></div>`;
+  renderArtistShopifyCard(window._artistBioProfile, (p&&p.name)||name||'');
+}
+
+// ─────────────────────────────────────────
+// ARTIST COLLECTIONS IN SHOPIFY
+// One smart collection per artist per place (Online Gallery, and each exhibition), all using
+// the shared "artist" collection template. Each collection pulls in the artist's products
+// tagged with BOTH the artist's name and the place name (pushToShopify adds those tags), and
+// carries a metafield artforcure.shown_at = place name, which the theme's "AFC artist list"
+// section uses to list the right artists on the Gallery page and on each exhibition page.
+// Collection ids are stored on the artist's profile as shopifyCollections { placeId: {id,handle,name} }.
+// ─────────────────────────────────────────
+const afcSlug = s => String(s||'').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/&/g,' and ').replace(/[^a-z0-9]+/g,'-').replace(/^-+|-+$/g,'');
+function afcBioToHtml(bio){
+  return String(bio||'').trim().split(/\n\s*\n/).filter(Boolean).map(p=>'<p>'+esc(p.trim()).replace(/\n/g,'<br>')+'</p>').join('');
+}
+async function shopifyGraphQL(query, variables){
+  const intg = window._currentIntegrations || {};
+  const worker = (intg.shopifyWorker || 'https://holy-hill-e968.alex-7fd.workers.dev').replace(/\/$/, '');
+  const store = intg.shopifyStore;
+  const token = await getShopifyToken();
+  const res = await fetch(worker + '/proxy?path=/admin/api/2025-01/graphql.json', {
+    method: 'POST',
+    headers: { 'X-Shopify-Access-Token': token, 'X-Shopify-Store': store, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ query, variables: variables||{} }),
+  });
+  const data = await res.json().catch(()=>({}));
+  if(!res.ok || (data.errors && data.errors.length)) throw new Error('Shopify '+res.status+': '+JSON.stringify(data.errors||data));
+  return data.data;
+}
+async function afcPublishCollection(gid, publish){
+  const intg = window._currentIntegrations || {};
+  const worker = (intg.shopifyWorker || 'https://holy-hill-e968.alex-7fd.workers.dev').replace(/\/$/, '');
+  const pubIds = await getShopifyPublicationIds(worker, intg.shopifyStore, await getShopifyToken());
+  if(!pubIds.length) return;
+  const m = publish ? 'publishablePublish' : 'publishableUnpublish';
+  const d = await shopifyGraphQL(`mutation p($id: ID!, $input: [PublicationInput!]!) { ${m}(id: $id, input: $input) { userErrors { field message } } }`,
+    { id: gid, input: pubIds.map(id=>({ publicationId: id })) });
+  const ue = d[m].userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+}
+async function afcSetShownAt(gid, place){
+  const d = await shopifyGraphQL(`mutation m($mf: [MetafieldsSetInput!]!) { metafieldsSet(metafields: $mf) { userErrors { field message } } }`,
+    { mf: [{ ownerId: gid, namespace: 'artforcure', key: 'shown_at', type: 'single_line_text_field', value: place }] });
+  const ue = d.metafieldsSet.userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+}
+// An existing collection with exactly this title (used to avoid duplicating an artist's
+// older hand-made Online Gallery collection).
+async function afcFindCollectionByTitle(title){
+  const d = await shopifyGraphQL(`query q($q: String!) { collections(first: 20, query: $q) { edges { node { id handle title } } } }`,
+    { q: 'title:"'+String(title).replace(/"/g,'')+'"' });
+  const hit = d.collections.edges.map(e=>e.node).find(n=>n.title.trim().toLowerCase()===String(title).trim().toLowerCase());
+  return hit || null;
+}
+
+async function renderArtistShopifyCard(p, name){
+  const box = document.getElementById('artist-shopify-card'); if(!box) return;
+  const existing = (p && p.shopifyCollections) || {};
+  const today = new Date().toISOString().slice(0,10);
+  const exList = await loadExhibitionsList().catch(()=>[]);
+  const exOpts = exList.filter(e => existing[e.id] || (!e.closedAt && (!e.end || e.end >= today)));
+  const places = [ONLINE_GALLERY, ...exOpts];
+  const hasBio = !!(p && p.bio && p.bio.trim());
+  box.innerHTML = `<div class="card">
+    <div class="card-title"><span class="pink-dot"></span> Shopify collections</div>
+    <div class="page-sub" style="margin-bottom:0.75rem">Tick where ${esc(name||'this artist')} should appear, then press the button. Each place gets its own collection (artist template, bio and photo), showing the artist's pieces tagged for that place, and the artist is listed on that place's page automatically. Unticking a place hides that collection.</div>
+    ${!hasBio?'<div class="alert alert-warn" style="font-size:12px">There is no bio yet — the collection will be created without one. You can add the bio and press the button again later.</div>':''}
+    ${!(p&&p.photoUrl)?'<div class="alert alert-warn" style="font-size:12px">There is no artist photo yet — the collection will be created without one.</div>':''}
+    <div style="display:flex;flex-direction:column;gap:8px;margin:0.5rem 0 1rem">
+      ${places.map(pl=>{ const c=existing[pl.id]; return `
+        <label style="display:flex;gap:8px;align-items:center;font-size:14px;cursor:pointer">
+          <input type="checkbox" class="afc-coll-place" value="${esc(pl.id)}" data-name="${esc(pl.name)}" ${c&&!c.hidden?'checked':''}>
+          <span><strong>${esc(pl.name)}</strong> ${c?(c.hidden?'<span class="badge" style="background:var(--gray-bg);color:var(--gray-text);border:1px solid var(--gray-border)">hidden</span>':`<span class="badge badge-approved">live</span> <a href="https://artforcure.org.uk/collections/${esc(c.handle)}" target="_blank" rel="noopener" style="font-size:12px;color:var(--pink)">view</a>`):'<span style="color:var(--gray-text);font-size:12px">no collection yet</span>'}</span>
+        </label>`; }).join('')}
+    </div>
+    <button class="btn btn-primary btn-sm" id="afc-coll-btn" onclick="pushArtistCollections()">Create / update collections in Shopify</button>
+    <div id="afc-coll-log" style="margin-top:0.75rem;font-size:13px"></div>
   </div>`;
 }
+
+window.pushArtistCollections = async function(){
+  const p = window._artistBioProfile || {}; if(!p.email){ alert('No artist profile found.'); return; }
+  const name = (p.name||'').trim(); if(!name){ alert('This artist has no name on their profile.'); return; }
+  const btn = document.getElementById('afc-coll-btn'), log = document.getElementById('afc-coll-log');
+  const say = (t, cls) => { log.innerHTML += `<div style="color:${cls==='err'?'var(--danger)':cls==='ok'?'#2a7a50':'var(--gray-text)'}">${t}</div>`; };
+  btn.disabled = true; btn.textContent = 'Working…'; log.innerHTML = '';
+  let fresh = await lookupArtistProfile(p.email);
+  if(!fresh){ await saveArtistProfile({ email: p.email, name, bio: p.bio||'' }); fresh = await lookupArtistProfile(p.email); }
+  if(!fresh || !fresh.id){ say('✗ Could not find or create this artist\'s profile record.', 'err'); btn.disabled=false; btn.textContent='Create / update collections in Shopify'; return; }
+  const colls = { ...(fresh.shopifyCollections||{}) };
+  const boxes = [...document.querySelectorAll('.afc-coll-place')];
+  const descriptionHtml = afcBioToHtml(fresh.bio||'');
+  const image = fresh.photoUrl ? { src: fresh.photoUrl, altText: name } : null;
+  for(const b of boxes){
+    const placeId = b.value, place = b.dataset.name, want = b.checked, have = colls[placeId];
+    try{
+      if(want && !have){
+        // Online Gallery: reuse an older hand-made collection with the artist's name rather than duplicate it.
+        let adopted = placeId==='online' ? await afcFindCollectionByTitle(name) : null;
+        if(adopted){
+          await afcSetShownAt(adopted.id, place);
+          await afcPublishCollection(adopted.id, true);
+          colls[placeId] = { id: adopted.id, handle: adopted.handle, name: place, adopted: true };
+          say(`✓ ${esc(place)}: found the existing collection "${esc(adopted.title)}" — linked it and listed it on the ${esc(place)} page. Its contents were left as they are.`, 'ok');
+          continue;
+        }
+        const handle = placeId==='online' ? afcSlug(name) : afcSlug(name)+'-'+afcSlug(place);
+        const input = {
+          title: name, handle, descriptionHtml, templateSuffix: 'artist', sortOrder: 'CREATED_DESC',
+          ruleSet: { appliedDisjunctively: false, rules: [
+            { column: 'TAG', relation: 'EQUALS', condition: name },
+            { column: 'TAG', relation: 'EQUALS', condition: place } ] },
+          metafields: [{ namespace: 'artforcure', key: 'shown_at', type: 'single_line_text_field', value: place }],
+          ...(image ? { image } : {}),
+        };
+        const d = await shopifyGraphQL(`mutation c($input: CollectionInput!) { collectionCreate(input: $input) { collection { id handle } userErrors { field message } } }`, { input });
+        const ue = d.collectionCreate.userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+        const c = d.collectionCreate.collection;
+        await afcPublishCollection(c.id, true);
+        colls[placeId] = { id: c.id, handle: c.handle, name: place };
+        say(`✓ ${esc(place)}: collection created — <a href="https://artforcure.org.uk/collections/${esc(c.handle)}" target="_blank" rel="noopener">artforcure.org.uk/collections/${esc(c.handle)}</a>`, 'ok');
+      } else if(want && have){
+        if(!have.adopted){
+          const input = { id: have.id, title: name, descriptionHtml, ...(image ? { image } : {}) };
+          const d = await shopifyGraphQL(`mutation u($input: CollectionInput!) { collectionUpdate(input: $input) { collection { id handle } userErrors { field message } } }`, { input });
+          const ue = d.collectionUpdate.userErrors; if(ue && ue.length) throw new Error(ue.map(e=>e.message).join('; '));
+        }
+        await afcSetShownAt(have.id, place);
+        if(have.hidden) await afcPublishCollection(have.id, true);
+        colls[placeId] = { ...have, hidden: false };
+        say(`✓ ${esc(place)}: ${have.adopted?'kept listed (older collection — bio/photo not changed)':'bio, photo and name updated'}${have.hidden?' and shown again':''}.`, 'ok');
+      } else if(!want && have && !have.hidden){
+        await afcPublishCollection(have.id, false);
+        colls[placeId] = { ...have, hidden: true };
+        say(`✓ ${esc(place)}: collection hidden from the website.`, 'ok');
+      }
+    }catch(e){ console.error('Collection step failed for', place, e); say(`✗ ${esc(place)}: ${esc(e.message)}`, 'err'); }
+  }
+  try{ await updateDoc(doc(db,'artists',fresh.id), { shopifyCollections: colls }); }
+  catch(e){ say('✗ Could not save the collection links to the artist profile: '+esc(e.message), 'err'); }
+  window._artistBioProfile = { ...fresh, shopifyCollections: colls };
+  btn.disabled = false; btn.textContent = 'Create / update collections in Shopify';
+  const keepLog = log.innerHTML;
+  await renderArtistShopifyCard(window._artistBioProfile, name);
+  const l2 = document.getElementById('afc-coll-log'); if(l2) l2.innerHTML = keepLog || '<div style="color:var(--gray-text)">Nothing to change.</div>';
+};
+
+// One-off: mark the artist collections already on the Gallery page as "Online Gallery",
+// so the automatic artist list includes them. Safe to run more than once.
+const AFC_EXISTING_GALLERY_HANDLES = ['ali-tomlin','anna-toppin','astrig-akseralian','barbara-peirson','belynda-sharples','brigitte-girling','caro-burberry','carly-gilliatt','carol-peace','clare-bigger-1','claire-oxley','designs-on-metal','eileen-coxon','fanie-buys','frankie-atkinson','gill-edwards','jenni-cator','jeremy-moulsdale','jo-angell','joy-cox','joy-gosney','kate-reynolds-1','luci-maclaren','madeleine-tapp','nicola-hart','paul-harvey','rachel-shaw-ashton','richard-heeps','sara-vertigan','sophie-cook','tamara-williams','theronda-hoffman','toby-winterbourn'];
+window.tagExistingGalleryArtists = async function(){
+  const out = document.getElementById('afc-tag-existing-log'); const btn = document.getElementById('afc-tag-existing-btn');
+  if(btn){ btn.disabled = true; btn.textContent = 'Working…'; }
+  const lines = []; let ok = 0;
+  for(const h of AFC_EXISTING_GALLERY_HANDLES){
+    try{
+      const d = await shopifyGraphQL(`query q($q: String!) { collections(first: 5, query: $q) { edges { node { id handle title } } } }`, { q: 'handle:'+h });
+      const c = d.collections.edges.map(e=>e.node).find(n=>n.handle===h); if(!c){ lines.push('✗ '+h+': not found'); continue; }
+      await afcSetShownAt(c.id, 'Online Gallery'); ok++;
+    }catch(e){ lines.push('✗ '+h+': '+e.message); }
+  }
+  if(out) out.innerHTML = `<div style="color:#2a7a50">✓ ${ok} of ${AFC_EXISTING_GALLERY_HANDLES.length} existing artist collections marked as Online Gallery.</div>`+lines.map(l=>'<div style="color:var(--danger)">'+esc(l)+'</div>').join('');
+  if(btn){ btn.disabled = false; btn.textContent = 'Mark existing Gallery artists as Online Gallery'; }
+};
 window.copyArtistBio = async function(){
   const bio = (window._artistBioProfile||{}).bio||'';
   try{ await navigator.clipboard.writeText(bio); alert('Bio copied — paste it into Shopify with Ctrl+V.'); }
@@ -3407,7 +3604,7 @@ async function pushToShopify(sub) {
     vendor: 'Art For Cure',
     status: 'draft',
     product_type: sub.category,
-    tags: ['Art for Cure', sub.category, sub.piece.edition, sub.artist.name, ...(sub.showInNames||[])].filter(Boolean).join(', '),
+    tags: ['Art for Cure', sub.category, sub.piece.edition, sub.artist.name, ...((sub.showInNames&&sub.showInNames.length)?sub.showInNames:['Online Gallery'])].filter(Boolean).join(', '),
     variants: [{
       price: price.toFixed(2),
       inventory_management: trackInventory ? 'shopify' : null,
