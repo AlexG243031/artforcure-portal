@@ -5584,7 +5584,8 @@ async function loadOrders() {
           if(node.metafield && node.metafield.value) costMap[pid] = parseFloat(node.metafield.value);
           // Artist collections are manual ("custom") collections; skip automated ones like "Paintings" or "Under £100"
           const manual = ((node.collections && node.collections.edges) || []).map(e=>e.node).filter(c=>!c.ruleSet);
-          if(manual.length) collectionMap[pid] = manual[0].title;
+          const artistColl = manual.find(c=>!/^art\s*for\s*cure$/i.test((c.title||'').trim())) || manual[0];
+          if(artistColl) collectionMap[pid] = artistColl.title;
         }
       }
       console.log('Product lookup: costMap', Object.keys(costMap).length, 'entries; collections', Object.keys(collectionMap).length);
@@ -5630,13 +5631,20 @@ async function loadOrders() {
         const pidKey = String(item.product_id);
         // Try direct from line item first (if Shopify returns it), then metafield, then manual
         const lineItemCost = item.cost_per_item ? parseFloat(item.cost_per_item) : null;
-        const cos = lineItemCost != null ? lineItemCost :
-                    manualCostMap[pidKey] != null ? manualCostMap[pidKey] :
-                    costMap[pidKey] != null ? costMap[pidKey] : null;
+        const matchedSub = subsByShopifyId[pidKey];
+        // Last resort: work it out from the piece's portal commission rate, the same way invoices
+        // are calculated (price achieved × artist's share). Covers products created before the
+        // portal started storing cost_of_sale on Shopify (e.g. the legacy Shopify import).
+        const commPct = matchedSub ? commissionFor(matchedSub) : null;
+        const calcCost = matchedSub ? price*((100-commPct)/100) : null;
+        let cosSource = '';
+        const cos = lineItemCost != null ? (cosSource='', lineItemCost) :
+                    manualCostMap[pidKey] != null ? (cosSource=' (entered manually)', manualCostMap[pidKey]) :
+                    costMap[pidKey] != null ? (cosSource='', costMap[pidKey]) :
+                    calcCost != null ? (cosSource=' (artist share at '+(100-commPct)+'%)', calcCost) : null;
         const afc = cos != null ? price - cos : null;
 
         // Notify the artist by email the first time we see this sale
-        const matchedSub = subsByShopifyId[pidKey];
         if(matchedSub && matchedSub.artist && matchedSub.artist.email && !notified.has(orderId)) {
           try {
             await addDoc(collection(db,'saleEmails'), {
@@ -5664,7 +5672,10 @@ async function loadOrders() {
         }
 
         // Use collection name if found, fall back to vendor
-        const collectionName = collectionMap[item.product_id] || item.vendor || '';
+        // Prefer the artist's name from the portal; ignore the generic "Art For Cure" collection
+        const coll = collectionMap[item.product_id];
+        const collectionName = (matchedSub && matchedSub.artist && matchedSub.artist.name)
+          || (coll && !/^art\s*for\s*cure$/i.test(coll.trim()) ? coll : '') || item.vendor || '';
 
         // Store order data for use by button handlers
         window._orderData = window._orderData || {};
@@ -5681,10 +5692,10 @@ async function loadOrders() {
           '<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:1rem;flex-wrap:wrap;">' +
           '<div>' +
           '<div class="order-piece">'+esc(item.title)+'</div>' +
-          '<div class="order-artist">Collection: '+esc(collectionName)+' &middot; Order '+esc(order.name)+' &middot; '+new Date(order.created_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+'</div>' +
+          '<div class="order-artist">Artist: '+esc(collectionName)+' &middot; Order '+esc(order.name)+' &middot; '+new Date(order.created_at).toLocaleDateString('en-GB',{day:'2-digit',month:'short',year:'numeric'})+'</div>' +
           '<div class="order-meta">' +
           '<span><strong>'+L+price.toFixed(2)+'</strong> price achieved</span> ' +
-          (cos!=null?'<span><strong style="color:var(--success)">'+L+cos.toFixed(2)+'</strong> cost of sale</span> ':'<span style="color:var(--danger)">Cost of sale not set</span> ') +
+          (cos!=null?'<span><strong style="color:var(--success)">'+L+cos.toFixed(2)+'</strong> cost of sale'+esc(cosSource)+'</span> ':'<span style="color:var(--danger)">Cost of sale not set</span> ') +
           (afc!=null?'<span><strong style="color:var(--pink)">'+L+afc.toFixed(2)+'</strong> AFC commission</span>':'') +
           '</div></div>' +
           ackBadge +
