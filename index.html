@@ -276,6 +276,7 @@ body { font-family: var(--font); background: var(--gray-bg); color: var(--dark);
       <button class="nav-tab" id="tab-terms" onclick="showTab('terms')">Terms &amp; Conditions</button>
       <button class="nav-tab" id="tab-admin" style="display:none;" onclick="showTab('admin')">Admin Review</button>
       <button class="nav-tab" id="tab-orders" style="display:none;" onclick="showTab('orders')">📦 Orders</button>
+      <button class="nav-tab" id="tab-dashboard" style="display:none;" onclick="showTab('dashboard')">📊 Sales</button>
       <button class="nav-tab" id="tab-volunteers" style="display:none;" onclick="showTab('volunteers')">🙋 Volunteers</button>
       <button class="nav-tab" id="tab-behalf" style="display:none;" onclick="showTab('behalf')">🎨 Current Artists</button>
       <button class="nav-tab" id="tab-settings" style="display:none;" onclick="showTab('settings')">⚙ Settings</button>
@@ -298,6 +299,7 @@ body { font-family: var(--font); background: var(--gray-bg); color: var(--dark);
     <div id="view-admin" style="display:none;"></div>
     <div id="view-settings" style="display:none;"></div>
     <div id="view-orders" style="display:none;"></div>
+    <div id="view-dashboard" style="display:none;"></div>
     <div id="view-volunteers" style="display:none;"></div>
     <div id="view-behalf" style="display:none;"></div>
     <div id="view-trustees" style="display:none;"></div>
@@ -411,12 +413,13 @@ window.closeMobileMenu = function(){
 
 window.showTab = function(tab) {
   closeMobileMenu();
-  ['submit','artist','sales','invoices','details','terms','admin','orders','settings','volunteers','behalf','trustees'].forEach(t=>{
+  ['submit','artist','sales','invoices','details','terms','admin','orders','dashboard','settings','volunteers','behalf','trustees'].forEach(t=>{
     document.getElementById('view-'+t).style.display=t===tab?'':'none';
     const el=document.getElementById('tab-'+t); if(el)el.classList.toggle('active',t===tab);
   });
   if(tab==='admin'){ _adminLoaded=false; loadAdmin(); }
   if(tab==='orders') loadOrders();
+  if(tab==='dashboard') renderSalesDashboard();
   if(tab==='settings') renderSettingsHub();
   if(tab==='volunteers') renderVolunteersHub();
   if(tab==='invoices') renderInvoicesPortal(_currentUser?.email);
@@ -1532,6 +1535,166 @@ function readAddrFields(prefix){
   if(!a.country) a.country='United Kingdom';
   return {addr:a, started};
 }
+
+// ─────────────────────────────────────────
+// SALES DASHBOARD (admin) — built from sale_notifications (one record per piece sold
+// through Shopify), with commission % and category taken from the matching submission,
+// and artist payments from the invoices collection.
+// ─────────────────────────────────────────
+const DASH_START_DEFAULT='2026-09-01';
+window._dash = window._dash || { from: DASH_START_DEFAULT, to: '' };
+async function loadDashData(force){
+  if(window._dashData && !force) return window._dashData;
+  const [salesSnap, subsSnap, invSnap] = await Promise.all([
+    getDocs(collection(db,'sale_notifications')),
+    getDocs(collection(db,'submissions')),
+    getDocs(collection(db,'invoices')),
+  ]);
+  const subs={}; subsSnap.forEach(d=>{ subs[d.id]={id:d.id,...d.data()}; });
+  const sales=[];
+  salesSnap.forEach(d=>{
+    const x=d.data(); const sub=subs[x.submissionId]||{};
+    const date=String(x.notifiedAt||'').slice(0,10);
+    if(!date) return;
+    const price=parseFloat(x.salePrice)||0;
+    const category=sub.category||'Unknown';
+    const pct = sub.commission!=null && sub.commission!=='' ? Number(sub.commission) : (category==='Sculpture'?30:50);
+    const isEx = x.saleType==='collect' || !!x.exhibitionId;
+    sales.push({ id:d.id, date, artist:x.artistName||sub.artist?.name||x.artistEmail||'Unknown', piece:x.pieceName||sub.piece?.name||'',
+      price, category, pct, afc: price*pct/100, channel: isEx ? (x.exhibitionName||'Exhibition') : 'Online Gallery', isEx,
+      buyer:x.buyerName||'', fulfilled:!!x.fulfilled });
+  });
+  sales.sort((a,b)=>a.date.localeCompare(b.date));
+  const invoices=[]; invSnap.forEach(d=>{ const v=d.data(); if(v.status!=='void') invoices.push({id:d.id,...v}); });
+  window._dashData={sales,invoices,loadedAt:new Date()};
+  return window._dashData;
+}
+function dashMonths(from,to){
+  const out=[]; let y=+from.slice(0,4), m=+from.slice(5,7);
+  const ty=+to.slice(0,4), tm=+to.slice(5,7);
+  while(y<ty || (y===ty && m<=tm)){ out.push(y+'-'+String(m).padStart(2,'0')); m++; if(m>12){m=1;y++;} }
+  return out;
+}
+const dashMonthLabel = k => new Date(k+'-01T12:00:00').toLocaleDateString('en-GB',{month:'short',year:'numeric'});
+const gbp0 = n => '£'+Math.round(n).toLocaleString('en-GB');
+async function renderSalesDashboard(force){
+  const v=document.getElementById('view-dashboard'); if(!v) return;
+  v.innerHTML='<div class="loading-state"><div class="spinner"></div> Loading sales…</div>';
+  let data;
+  try{ data=await loadDashData(force); }
+  catch(e){ v.innerHTML='<div class="alert alert-danger">Could not load sales: '+esc(e.message)+'</div>'; return; }
+  const today=new Date().toISOString().slice(0,10);
+  const from=window._dash.from||DASH_START_DEFAULT, to=window._dash.to||today;
+  const rows=data.sales.filter(r=>r.date>=from && r.date<=to);
+  const total=rows.reduce((t,r)=>t+r.price,0), afc=rows.reduce((t,r)=>t+r.afc,0);
+  const owed=data.invoices.filter(i=>i.status==='unpaid'||i.status==='draft').reduce((t,i)=>t+(parseFloat(i.amountOwed)||0),0);
+  const paid=data.invoices.filter(i=>i.status==='paid').reduce((t,i)=>t+(parseFloat(i.amountOwed)||0),0);
+  window._dashRows=rows;
+
+  // Monthly figures
+  const months=dashMonths(from,to);
+  const byMonth={}; months.forEach(k=>byMonth[k]={online:0,ex:0,n:0,afc:0});
+  rows.forEach(r=>{ const b=byMonth[r.date.slice(0,7)]; if(!b) return; if(r.isEx) b.ex+=r.price; else b.online+=r.price; b.n++; b.afc+=r.afc; });
+  const maxM=Math.max(1,...months.map(k=>byMonth[k].online+byMonth[k].ex));
+  const chartH=220;
+  const bars=months.map(k=>{
+    const b=byMonth[k], tot=b.online+b.ex;
+    const hO=Math.round(b.online/maxM*chartH), hE=Math.round(b.ex/maxM*chartH);
+    const tip=`${dashMonthLabel(k)}: ${gbp0(tot)} from ${b.n} piece${b.n===1?'':'s'} (online ${gbp0(b.online)}, exhibition ${gbp0(b.ex)})`;
+    return `<div class="dash-col" title="${esc(tip)}" tabindex="0" aria-label="${esc(tip)}">
+      <div class="dash-val">${tot?gbp0(tot):''}</div>
+      <div class="dash-stack" style="height:${chartH}px">
+        ${hE?`<div class="dash-seg" style="height:${hE}px;background:var(--dash-ex)"></div>`:''}
+        ${hO?`<div class="dash-seg" style="height:${hO}px;background:var(--dash-online)"></div>`:''}
+      </div>
+      <div class="dash-x">${dashMonthLabel(k).replace(' ','<br>')}</div>
+    </div>`;
+  }).join('');
+
+  const group=(keyFn)=>{ const g={}; rows.forEach(r=>{ const k=keyFn(r); g[k]=g[k]||{n:0,v:0,afc:0}; g[k].n++; g[k].v+=r.price; g[k].afc+=r.afc; }); return Object.entries(g).sort((a,b)=>b[1].v-a[1].v); };
+  const tbl=(title,head,entries)=>`<div class="card">
+      <div class="card-title"><span class="pink-dot"></span> ${title}</div>
+      ${entries.length?`<table class="dash-table"><thead><tr><th>${head}</th><th>Pieces</th><th>Sales</th><th>AFC share</th><th>% of sales</th></tr></thead><tbody>
+      ${entries.map(([k,g])=>`<tr><td>${esc(k)}</td><td>${g.n}</td><td>${gbp0(g.v)}</td><td>${gbp0(g.afc)}</td><td>${total?Math.round(g.v/total*100):0}%</td></tr>`).join('')}
+      </tbody></table>`:'<div class="hint">No sales in this period.</div>'}
+    </div>`;
+  const tile=(label,value,sub)=>`<div class="dash-tile"><div class="detail-label">${label}</div><div class="dash-tile-v">${value}</div>${sub?`<div style="font-size:11px;color:var(--gray-text);margin-top:4px;line-height:1.35">${sub}</div>`:''}</div>`;
+
+  v.innerHTML=`
+  <style>
+    #view-dashboard{ --dash-online:#257de0; --dash-ex:#f47230; }
+    .dash-tiles{display:grid;grid-template-columns:repeat(auto-fit,minmax(170px,1fr));gap:12px;margin-bottom:1.5rem}
+    .dash-tile{background:var(--white);border:1px solid var(--gray-border);border-radius:12px;padding:1rem 1.1rem}
+    .dash-tile-v{font-size:28px;font-weight:800;color:var(--dark);margin-top:4px;line-height:1.15}
+    .dash-chart{display:flex;align-items:flex-end;gap:10px;overflow-x:auto;padding:8px 2px 0;border-bottom:1px solid var(--gray-border)}
+    .dash-col{flex:1 0 46px;display:flex;flex-direction:column;align-items:center;cursor:default;outline:none}
+    .dash-col:hover .dash-seg,.dash-col:focus .dash-seg{filter:brightness(0.9)}
+    .dash-stack{width:70%;max-width:56px;display:flex;flex-direction:column;justify-content:flex-end;gap:2px}
+    .dash-seg{width:100%}
+    .dash-stack .dash-seg:first-child{border-radius:4px 4px 0 0}
+    .dash-val{font-size:11px;color:var(--gray-text);height:16px;white-space:nowrap}
+    .dash-x{font-size:11px;color:var(--gray-text);text-align:center;margin:6px 0 4px;line-height:1.25}
+    .dash-legend{display:flex;gap:16px;font-size:12px;color:var(--gray-text);margin-bottom:8px}
+    .dash-legend span::before{content:'';display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px;vertical-align:-1px;background:var(--c)}
+    .dash-table{width:100%;border-collapse:collapse;font-size:13px}
+    .dash-table th{text-align:left;font-size:11px;text-transform:uppercase;color:var(--gray-text);padding:6px 8px;border-bottom:1px solid var(--gray-border)}
+    .dash-table td{padding:7px 8px;border-bottom:1px solid var(--gray-bg)}
+    .dash-table td:not(:first-child),.dash-table th:not(:first-child){text-align:right}
+  </style>
+  <div class="page-title">Sales Dashboard</div>
+  <div class="page-sub">Art sales through Shopify that matched a portal submission. Data loaded ${data.loadedAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}.</div>
+  <div class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;padding:1rem 1.25rem">
+    <div class="field" style="margin:0"><label>From</label><input type="date" id="dash-from" value="${from}"/></div>
+    <div class="field" style="margin:0"><label>To</label><input type="date" id="dash-to" value="${to}"/></div>
+    <button class="btn btn-primary btn-sm" onclick="dashApply()">Apply</button>
+    <button class="btn btn-secondary btn-sm" onclick="dashReset()">Since 1 Sept 2026</button>
+    <button class="btn btn-secondary btn-sm" onclick="renderSalesDashboard(true)">↻ Refresh</button>
+    <button class="btn btn-secondary btn-sm" onclick="dashCsv()">⬇ Download CSV</button>
+  </div>
+  <div class="dash-tiles">
+    ${tile('Total sales', gbp0(total))}
+    ${tile('Pieces sold', rows.length)}
+    ${tile('Average sale', rows.length?gbp0(total/rows.length):'—')}
+    ${tile('AFC share', gbp0(afc), 'Commission at each piece’s rate')}
+    ${tile('Owed to artists now', gbp0(owed), 'Draft + awaiting payment invoices')}
+    ${tile('Paid to artists', gbp0(paid), 'All paid invoices to date')}
+  </div>
+  <div class="card">
+    <div class="card-title"><span class="pink-dot"></span> Sales by month</div>
+    <div class="dash-legend"><span style="--c:var(--dash-online)">Online Gallery</span><span style="--c:var(--dash-ex)">Exhibition</span></div>
+    <div class="dash-chart">${bars}</div>
+    <table class="dash-table" style="margin-top:1rem"><thead><tr><th>Month</th><th>Pieces</th><th>Online</th><th>Exhibition</th><th>Total</th><th>AFC share</th></tr></thead><tbody>
+      ${months.map(k=>{const b=byMonth[k];return `<tr><td>${dashMonthLabel(k)}</td><td>${b.n}</td><td>${gbp0(b.online)}</td><td>${gbp0(b.ex)}</td><td><strong>${gbp0(b.online+b.ex)}</strong></td><td>${gbp0(b.afc)}</td></tr>`;}).join('')}
+      <tr><td><strong>Total</strong></td><td><strong>${rows.length}</strong></td><td><strong>${gbp0(rows.filter(r=>!r.isEx).reduce((t,r)=>t+r.price,0))}</strong></td><td><strong>${gbp0(rows.filter(r=>r.isEx).reduce((t,r)=>t+r.price,0))}</strong></td><td><strong>${gbp0(total)}</strong></td><td><strong>${gbp0(afc)}</strong></td></tr>
+    </tbody></table>
+  </div>
+  ${tbl('By channel','Channel',group(r=>r.channel))}
+  ${tbl('By category','Category',group(r=>r.category))}
+  ${tbl('By artist','Artist',group(r=>r.artist))}
+  <div class="card">
+    <div class="card-title"><span class="pink-dot"></span> All sales in this period (${rows.length})</div>
+    ${rows.length?`<div style="overflow-x:auto"><table class="dash-table"><thead><tr><th>Date</th><th>Piece</th><th>Artist</th><th>Channel</th><th>Price</th><th>AFC share</th></tr></thead><tbody>
+      ${rows.slice().reverse().map(r=>`<tr><td>${new Date(r.date+'T12:00:00').toLocaleDateString('en-GB')}</td><td style="text-align:left">${esc(r.piece)}</td><td style="text-align:left">${esc(r.artist)}</td><td style="text-align:left">${esc(r.channel)}</td><td>${fmt(r.price)}</td><td>${fmt(r.afc)} (${r.pct}%)</td></tr>`).join('')}
+    </tbody></table></div>`:'<div class="hint">No sales in this period.</div>'}
+  </div>`;
+}
+window.renderSalesDashboard = renderSalesDashboard;
+window.dashApply = function(){
+  const f=document.getElementById('dash-from').value, t=document.getElementById('dash-to').value;
+  if(f&&t&&f>t){ alert('The From date must be before the To date.'); return; }
+  window._dash={from:f||DASH_START_DEFAULT,to:t||''}; renderSalesDashboard();
+};
+window.dashReset = function(){ window._dash={from:DASH_START_DEFAULT,to:''}; renderSalesDashboard(); };
+window.dashCsv = function(){
+  const rows=window._dashRows||[];
+  const q=x=>'"'+String(x??'').replace(/"/g,'""')+'"';
+  const lines=[['Date','Piece','Artist','Category','Channel','Sale price','Commission %','AFC share','Buyer','Fulfilled'].map(q).join(',')]
+    .concat(rows.map(r=>[r.date,r.piece,r.artist,r.category,r.channel,r.price.toFixed(2),r.pct,r.afc.toFixed(2),r.buyer,r.fulfilled?'Yes':'No'].map(q).join(',')));
+  const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
+  a.download='Art for Cure sales '+((window._dash||{}).from||'')+' to '+(((window._dash||{}).to)||new Date().toISOString().slice(0,10))+'.csv';
+  document.body.appendChild(a); a.click(); a.remove();
+};
 
 // ─────────────────────────────────────────
 // MY DETAILS (artist view) — contact details, bio and photo in one place
@@ -4346,6 +4509,7 @@ onAuthStateChanged(auth, async (user) => {
     // Show/hide admin tabs
     document.getElementById('tab-admin').style.display = _isAdmin ? '' : 'none';
     document.getElementById('tab-orders').style.display = _isAdmin ? '' : 'none';
+    document.getElementById('tab-dashboard').style.display = _isAdmin ? '' : 'none';
     document.getElementById('tab-volunteers').style.display = _isAdmin ? '' : 'none';
     document.getElementById('tab-behalf').style.display = _isAdmin ? '' : 'none';
     document.getElementById('tab-settings').style.display = _isAdmin ? '' : 'none';
