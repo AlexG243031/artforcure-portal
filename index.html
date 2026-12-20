@@ -1551,18 +1551,40 @@ async function loadDashData(force){
     getDocs(collection(db,'invoices')),
   ]);
   const subs={}; subsSnap.forEach(d=>{ subs[d.id]={id:d.id,...d.data()}; });
+  // Fallback lookups for sale records whose submissionId is missing or no longer matches
+  const norm = t => String(t||'').toLowerCase().normalize('NFKD').replace(/[\u0300-\u036f]/g,'').replace(/[^a-z0-9]+/g,' ').trim();
+  const byArtistPiece={}, byPiece={}, byArtist={};
+  Object.values(subs).forEach(sb=>{
+    const em=norm(sb.artist?.email), an=norm(sb.artist?.name), pn=norm(sb.piece?.name);
+    if(pn){ if(em) byArtistPiece[em+'|'+pn]=sb; if(an) byArtistPiece[an+'|'+pn]=byArtistPiece[an+'|'+pn]||sb; (byPiece[pn]=byPiece[pn]||[]).push(sb); }
+    [em,an].filter(Boolean).forEach(k=>{ (byArtist[k]=byArtist[k]||[]).push(sb); });
+  });
+  const findSub = x => {
+    if(x.submissionId && subs[x.submissionId]) return {sub:subs[x.submissionId], how:'id'};
+    const pn=norm(x.pieceName), em=norm(x.artistEmail), an=norm(x.artistName);
+    const hit = (pn && (byArtistPiece[em+'|'+pn] || byArtistPiece[an+'|'+pn])) || (pn && byPiece[pn] && byPiece[pn].length===1 && byPiece[pn][0]);
+    if(hit) return {sub:hit, how:'name'};
+    // Last resort: if every piece this artist has submitted is the same category, use that
+    const theirs = byArtist[em] || byArtist[an] || [];
+    const cats=[...new Set(theirs.map(t=>t.category).filter(Boolean))];
+    if(cats.length===1){
+      const pcts=[...new Set(theirs.map(t=>t.commission).filter(c=>c!=null&&c!==''))];
+      return {sub:{category:cats[0], commission: pcts.length===1?pcts[0]:undefined}, how:'artist'};
+    }
+    return {sub:{}, how:'none'};
+  };
   const sales=[];
   salesSnap.forEach(d=>{
-    const x=d.data(); const sub=subs[x.submissionId]||{};
+    const x=d.data(); const {sub, how}=findSub(x);
     const date=String(x.notifiedAt||'').slice(0,10);
     if(!date) return;
     const price=parseFloat(x.salePrice)||0;
-    const category=sub.category||'Unknown';
+    const category=sub.category||'Not matched';
     const pct = sub.commission!=null && sub.commission!=='' ? Number(sub.commission) : (category==='Sculpture'?30:50);
     const isEx = x.saleType==='collect' || !!x.exhibitionId;
     sales.push({ id:d.id, date, artist:x.artistName||sub.artist?.name||x.artistEmail||'Unknown', piece:x.pieceName||sub.piece?.name||'',
       price, category, pct, afc: price*pct/100, channel: isEx ? (x.exhibitionName||'Exhibition') : 'Online Gallery', isEx,
-      buyer:x.buyerName||'', fulfilled:!!x.fulfilled });
+      buyer:x.buyerName||'', fulfilled:!!x.fulfilled, matched:how, submissionId:x.submissionId||'' });
   });
   sales.sort((a,b)=>a.date.localeCompare(b.date));
   const invoices=[]; invSnap.forEach(d=>{ const v=d.data(); if(v.status!=='void') invoices.push({id:d.id,...v}); });
@@ -1670,6 +1692,9 @@ async function renderSalesDashboard(force){
   </div>
   ${tbl('By channel','Channel',group(r=>r.channel))}
   ${tbl('By category','Category',group(r=>r.category))}
+  ${(()=>{ const um=rows.filter(r=>r.matched==='none'); return um.length?`<div class="alert alert-warn" style="margin:-0.75rem 0 1.5rem;font-size:13px">
+      <strong>${um.length} sale${um.length===1?'':'s'} could not be matched to a portal submission</strong>, so category is unknown and AFC share assumes 50%:
+      ${um.map(r=>esc(r.piece||'(no name)')+' — '+esc(r.artist)).join('; ')}.</div>`:''; })()}
   ${tbl('By artist','Artist',group(r=>r.artist))}
   <div class="card">
     <div class="card-title"><span class="pink-dot"></span> All sales in this period (${rows.length})</div>
