@@ -1542,6 +1542,21 @@ function readAddrFields(prefix){
 // and artist payments from the invoices collection.
 // ─────────────────────────────────────────
 const DASH_START_DEFAULT='2026-09-01';
+// Sale dates are stored two ways: ISO ("2026-09-21T14:30:00Z", from the Cloud Function) and the
+// portal's nowStr() format ("21 Sept 2026, 14:30", from the Orders tab). Returns "YYYY-MM-DD" or ''.
+function dashIsoDate(v){
+  if(!v) return '';
+  if(typeof v==='object' && typeof v.toDate==='function') v=v.toDate().toISOString();
+  const t=String(v).trim();
+  let m=t.match(/^(\d{4})-(\d{2})-(\d{2})/); if(m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m=t.match(/^(\d{1,2})[\s\/.-]+([A-Za-z]+|\d{1,2})[\s\/.-]+(\d{4})/);
+  if(m){
+    const mon = /^\d+$/.test(m[2]) ? +m[2]
+      : ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'].indexOf(m[2].slice(0,3).toLowerCase())+1;
+    if(mon>=1 && mon<=12) return `${m[3]}-${String(mon).padStart(2,'0')}-${String(+m[1]).padStart(2,'0')}`;
+  }
+  const d=new Date(t); return isNaN(d) ? '' : d.toISOString().slice(0,10);
+}
 window._dash = window._dash || { from: DASH_START_DEFAULT, to: '' };
 async function loadDashData(force){
   if(window._dashData && !force) return window._dashData;
@@ -1576,8 +1591,8 @@ async function loadDashData(force){
   const sales=[];
   salesSnap.forEach(d=>{
     const x=d.data(); const {sub, how}=findSub(x);
-    const date=String(x.notifiedAt||'').slice(0,10);
-    if(!date) return;
+    const date=dashIsoDate(x.notifiedAt);
+    if(!date){ console.warn('Sales dashboard: unreadable sale date', d.id, x.notifiedAt); return; }
     const price=parseFloat(x.salePrice)||0;
     const category=sub.category||'Not matched';
     const pct = sub.commission!=null && sub.commission!=='' ? Number(sub.commission) : (category==='Sculpture'?30:50);
@@ -1599,7 +1614,7 @@ async function loadDashData(force){
 // Reads every Shopify order created since `sinceDate` that has a refund or was cancelled.
 // Returns { orderLegacyId: { cancelled, refunds:[{date, lines:{lineItemLegacyId: amount}, unallocated}] } }
 async function fetchShopifyRefunds(sinceDate){
-  const d0=new Date(sinceDate+'T00:00:00Z'); d0.setUTCDate(d0.getUTCDate()-7);
+  const d0=new Date((dashIsoDate(sinceDate)||DASH_START_DEFAULT)+'T00:00:00Z'); d0.setUTCDate(d0.getUTCDate()-7);
   const q=`created_at:>=${d0.toISOString().slice(0,10)}`;
   const out={}; let after=null;
   const gid = g => String(g||'').split('/').pop();
