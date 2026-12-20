@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Donate to Art for Cure</title>
+<style>
+  *, *::before, *::after { box-sizing: border-box; margin: 0; padding: 0; }
+  :root { --pink: #D30582; --pink-dark: #a8046a; --pink-light: #fce8f3; --ink: #251a1f; --grey: #6e5c64; --border: #e6dfe3; --bg: #faf8f9; }
+  body { font-family: 'Century Gothic', CenturyGothic, AppleGothic, 'URW Gothic', sans-serif; background: var(--bg); color: var(--ink); line-height: 1.6; }
+  .wrap { max-width: 640px; margin: 0 auto; padding: 2.5rem 1.25rem 4rem; }
+  .logo { text-align: center; margin-bottom: 1.25rem; }
+  .logo img { height: 64px; }
+  h1 { text-align: center; font-size: 28px; font-weight: 700; margin-bottom: .4rem; }
+  .intro { text-align: center; color: var(--grey); margin: 0 auto 1.75rem; max-width: 520px; }
+  .card { background: #fff; border: 1px solid var(--border); border-radius: 12px; padding: 1.5rem 1.6rem; margin-bottom: 1.1rem; }
+  .card h2 { font-size: 17px; margin-bottom: 1rem; display: flex; align-items: center; gap: 8px; }
+  .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--pink); display: inline-block; }
+  .seg { display: grid; grid-template-columns: 1fr 1fr; border: 1.5px solid var(--pink); border-radius: 10px; overflow: hidden; margin-bottom: 1rem; }
+  .seg button { background: #fff; color: var(--pink); border-radius: 0; min-height: 44px; padding: 10px; }
+  .seg button.on { background: var(--pink); color: #fff; }
+  .amounts { display: grid; grid-template-columns: repeat(4, 1fr); gap: 8px; margin-bottom: .75rem; }
+  @media (max-width: 480px) { .amounts { grid-template-columns: repeat(2, 1fr); } }
+  .amounts button { background: #fff; color: var(--ink); border: 1.5px solid var(--border); font-size: 18px; min-height: 52px; }
+  .amounts button.on { border-color: var(--pink); background: var(--pink-light); color: var(--pink-dark); }
+  .other { display: flex; align-items: center; gap: 8px; }
+  .other span { font-size: 20px; font-weight: 700; }
+  .row { display: grid; grid-template-columns: 1fr 1fr; gap: .9rem; }
+  .row3 { display: grid; grid-template-columns: 90px 1fr 1fr; gap: .9rem; }
+  @media (max-width: 560px) { .row, .row3 { grid-template-columns: 1fr; } }
+  label { display: block; font-size: 13px; font-weight: 700; margin-bottom: 4px; }
+  input[type=text], input[type=email], input[type=number], select { width: 100%; font: inherit; font-size: 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 8px; background: #fff; }
+  input:focus, select:focus { outline: 2px solid var(--pink); outline-offset: 1px; }
+  .field { margin-bottom: .9rem; }
+  .hint { font-size: 12px; color: var(--grey); margin-top: 3px; }
+  .check { display: flex; gap: 10px; align-items: flex-start; font-size: 14px; font-weight: 400; margin: .4rem 0 .9rem; cursor: pointer; }
+  .check input { width: 20px; height: 20px; margin-top: 2px; accent-color: var(--pink); flex: none; }
+  .ga-box { background: var(--pink-light); border-radius: 10px; padding: 1rem 1.1rem; margin-bottom: .9rem; }
+  .ga-box strong { color: var(--pink-dark); }
+  #ga-details { display: none; margin-top: .9rem; }
+  .decl { font-size: 13px; color: var(--ink); background: #fff; border: 1px solid var(--border); border-radius: 8px; padding: .75rem .9rem; margin: .5rem 0 .25rem; }
+  button { font: inherit; font-weight: 700; font-size: 16px; background: var(--pink); color: #fff; border: 0; border-radius: 8px; padding: 12px 24px; min-height: 44px; cursor: pointer; }
+  button:disabled { opacity: .6; cursor: default; }
+  #give-btn { width: 100%; font-size: 18px; min-height: 54px; }
+  #give-btn:hover:not(:disabled) { background: var(--pink-dark); }
+  .msg { margin-top: 1rem; padding: 12px 14px; border-radius: 8px; font-size: 14px; display: none; }
+  .msg.warn { display: block; background: #fff4e0; color: #7a4b00; }
+  .msg.err { display: block; background: #fdeaea; color: #8a1f1f; }
+  .secure { text-align: center; font-size: 12px; color: var(--grey); margin-top: .75rem; }
+  .thanks { text-align: center; padding: 2.5rem 1.5rem; }
+  .thanks h2 { justify-content: center; font-size: 24px; }
+  .foot { text-align: center; font-size: 12px; color: var(--grey); margin-top: 1.5rem; }
+  .hp { position: absolute; left: -9999px; height: 0; overflow: hidden; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="logo"><a href="https://artforcure.org.uk"><img src="AFC1.png" alt="Art for Cure"></a></div>
+
+  <div id="thanks-view" class="card thanks" style="display:none">
+    <h2><span class="dot"></span>Thank you!</h2>
+    <p style="margin-top:.75rem">Your donation has been received. A receipt is on its way to your email inbox.<br>We're so grateful for your support.</p>
+    <p style="margin-top:1.25rem"><a href="https://artforcure.org.uk" style="color:var(--pink);font-weight:700">Back to Art for Cure</a></p>
+  </div>
+
+  <div id="form-view">
+    <h1>Support Art for Cure</h1>
+    <p class="intro">Every gift, large or small, makes a real difference. Thank you.</p>
+    <div class="msg" id="cancelled-msg" style="text-align:center">Your payment wasn't completed and you have not been charged. You can try again below.</div>
+
+    <form id="donate-form" novalidate>
+      <div class="card">
+        <h2><span class="dot"></span>Your gift</h2>
+        <div class="seg" role="group" aria-label="How often">
+          <button type="button" class="on" data-freq="once">Give once</button>
+          <button type="button" data-freq="monthly">Give monthly</button>
+        </div>
+        <div class="amounts" role="group" aria-label="Amount">
+          <button type="button" data-amt="10">£10</button>
+          <button type="button" data-amt="25" class="on">£25</button>
+          <button type="button" data-amt="50">£50</button>
+          <button type="button" data-amt="100">£100</button>
+        </div>
+        <div class="field">
+          <label for="other">Or enter another amount</label>
+          <div class="other"><span>£</span><input type="number" id="other" min="2" max="10000" step="1" inputmode="decimal" placeholder="Other amount"></div>
+        </div>
+        <div class="field" style="margin-bottom:0">
+          <label for="giftFor">Is your gift for something special? <span style="font-weight:400;color:var(--grey)">(optional)</span></label>
+          <input type="text" id="giftFor" maxlength="200" placeholder="e.g. In memory of…, or the Wyken dinner">
+        </div>
+      </div>
+
+      <div class="card">
+        <h2><span class="dot"></span>Your details</h2>
+        <div class="row3">
+          <div class="field"><label for="title">Title</label>
+            <select id="title"><option value=""></option><option>Mr</option><option>Mrs</option><option>Ms</option><option>Miss</option><option>Dr</option><option>Mx</option></select></div>
+          <div class="field"><label for="firstName">First name</label><input type="text" id="firstName" autocomplete="given-name" maxlength="35"></div>
+          <div class="field"><label for="lastName">Surname</label><input type="text" id="lastName" autocomplete="family-name" maxlength="35"></div>
+        </div>
+        <div class="field"><label for="email">Email address</label><input type="email" id="email" autocomplete="email" maxlength="200">
+          <div class="hint">We'll email your receipt here.</div></div>
+        <label class="check"><input type="checkbox" id="optin"> <span>I'd like to hear from Art for Cure about exhibitions, events and news. You can unsubscribe at any time.</span></label>
+        <div class="hp" aria-hidden="true"><label for="website">Website</label><input type="text" id="website" tabindex="-1" autocomplete="off"></div>
+      </div>
+
+      <div class="card">
+        <h2><span class="dot"></span>Gift Aid</h2>
+        <div class="ga-box">
+          <p style="font-size:14px">Boost your donation by <strong>25%</strong> at no extra cost to you. If you're a UK taxpayer, Art for Cure can claim <strong id="ga-amt">£6.25</strong> extra from HMRC on your gift.</p>
+          <label class="check" style="margin:.75rem 0 0"><input type="checkbox" id="giftAid"> <span><strong>Yes, I'm a UK taxpayer — add Gift Aid</strong></span></label>
+          <div id="ga-details">
+            <div class="row">
+              <div class="field"><label for="house">House name or number</label><input type="text" id="house" autocomplete="address-line1" maxlength="40"></div>
+              <div class="field"><label for="postcode">Postcode</label><input type="text" id="postcode" autocomplete="postal-code" maxlength="10" style="text-transform:uppercase"></div>
+            </div>
+            <div class="row">
+              <div class="field"><label for="addressLine1">Street</label><input type="text" id="addressLine1" autocomplete="address-line2" maxlength="100"></div>
+              <div class="field"><label for="town">Town / City</label><input type="text" id="town" autocomplete="address-level2" maxlength="60"></div>
+            </div>
+            <div class="decl" id="decl-text"></div>
+            <label class="check" style="margin-bottom:0"><input type="checkbox" id="gaConfirm"> <span>I confirm the Gift Aid declaration above.</span></label>
+            <div class="hint" style="margin-top:6px">Please tell us if you change your name or home address, or no longer pay enough tax on your income and/or capital gains.</div>
+          </div>
+        </div>
+      </div>
+
+      <button type="submit" id="give-btn">Donate £25</button>
+      <div class="msg" id="msg" role="status"></div>
+      <p class="secure">🔒 Payments are processed securely by Stripe. Card details never reach Art for Cure.</p>
+    </form>
+  </div>
+
+  <p class="foot">Art for Cure · Registered charity 1175161 · Bredfield House, Bredfield, Woodbridge, Suffolk, IP13 6AA<br>
+    We use your details only to process your donation, send your receipt, claim Gift Aid and, if you ask us to, keep you informed.</p>
+</div>
+
+<script type="module">
+
+const params = new URLSearchParams(location.search);
+if (params.get('thanks')) {
+  document.getElementById('form-view').style.display = 'none';
+  document.getElementById('thanks-view').style.display = '';
+}
+if (params.get('cancelled')) document.getElementById('cancelled-msg').classList.add('warn');
+
+// Firebase is loaded only when the donor presses Donate, so the page works even if it is slow to load
+const FB_CONFIG = ({
+  apiKey: "AIzaSyCvrAP7gRxzrt-OJKFPMr0ezEY9H4Xw5So",
+  authDomain: "art-for-cure.firebaseapp.com",
+  projectId: "art-for-cure",
+  storageBucket: "art-for-cure.firebasestorage.app",
+  messagingSenderId: "11223551235",
+  appId: "1:11223551235:web:2a4472a2e56530844ced36"
+});
+async function getCheckoutFn() {
+  const { initializeApp } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js');
+  const { getFunctions, httpsCallable } = await import('https://www.gstatic.com/firebasejs/10.12.0/firebase-functions.js');
+  return httpsCallable(getFunctions(initializeApp(FB_CONFIG), 'europe-west2'), 'createDonationCheckout');
+}
+const loadedAt = Date.now();
+const $ = id => document.getElementById(id);
+
+let freq = 'once', preset = 25;
+const amount = () => { const o = parseFloat($('other').value); return o > 0 ? o : preset; };
+const fmt = n => '£' + (Number.isInteger(n) ? n : n.toFixed(2));
+function refresh() {
+  const a = amount();
+  $('give-btn').textContent = `Donate ${fmt(a)}${freq === 'monthly' ? ' a month' : ''}`;
+  $('ga-amt').textContent = '£' + (a * 0.25).toFixed(2);
+  $('decl-text').textContent = `I want to Gift Aid my donation of ${fmt(a)}${freq === 'monthly' ? ' a month' : ''} and any donations I make in the future or have made in the past 4 years to Art for Cure (registered charity 1175161). I am a UK taxpayer and understand that if I pay less Income Tax and/or Capital Gains Tax than the amount of Gift Aid claimed on all my donations in that tax year it is my responsibility to pay any difference.`;
+}
+document.querySelectorAll('[data-freq]').forEach(b => b.addEventListener('click', () => {
+  freq = b.dataset.freq; document.querySelectorAll('[data-freq]').forEach(x => x.classList.toggle('on', x === b)); refresh();
+}));
+document.querySelectorAll('[data-amt]').forEach(b => b.addEventListener('click', () => {
+  preset = +b.dataset.amt; $('other').value = '';
+  document.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', x === b)); refresh();
+}));
+$('other').addEventListener('input', () => {
+  const has = parseFloat($('other').value) > 0;
+  document.querySelectorAll('[data-amt]').forEach(x => x.classList.toggle('on', !has && +x.dataset.amt === preset)); refresh();
+});
+$('giftAid').addEventListener('change', e => { $('ga-details').style.display = e.target.checked ? 'block' : 'none'; });
+refresh();
+
+const msg = $('msg');
+const show = (cls, text) => { msg.className = 'msg ' + cls; msg.textContent = text; };
+
+$('donate-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const a = amount();
+  const firstName = $('firstName').value.trim(), lastName = $('lastName').value.trim(), email = $('email').value.trim();
+  const giftAid = $('giftAid').checked;
+  if (!(a >= 2 && a <= 10000)) return show('warn', 'Please choose an amount between £2 and £10,000.');
+  if (!firstName || !lastName) return show('warn', 'Please enter your first name and surname.');
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return show('warn', 'Please enter a valid email address.');
+  if (giftAid && (!$('house').value.trim() || !$('postcode').value.trim())) return show('warn', 'For Gift Aid, please enter your house name or number and your postcode.');
+  if (giftAid && !$('gaConfirm').checked) return show('warn', 'Please tick to confirm the Gift Aid declaration, or untick Gift Aid.');
+
+  const btn = $('give-btn'); btn.disabled = true; btn.textContent = 'Taking you to secure payment…'; msg.className = 'msg';
+  try {
+    const createDonationCheckout = await getCheckoutFn();
+    const res = await createDonationCheckout({
+      amount: a, frequency: freq, title: $('title').value, firstName, lastName, email,
+      giftFor: $('giftFor').value.trim(), marketingOptIn: $('optin').checked,
+      giftAid, giftAidConfirmed: $('gaConfirm').checked,
+      house: $('house').value.trim(), addressLine1: $('addressLine1').value.trim(),
+      town: $('town').value.trim(), postcode: $('postcode').value.trim(),
+      website: $('website').value, elapsedMs: Date.now() - loadedAt,
+    });
+    location.href = res.data.url;
+  } catch (err) {
+    console.error(err);
+    show('err', (err && err.code === 'functions/invalid-argument' && err.message) ? err.message
+      : 'Sorry, something went wrong. Please try again, or email belinda@artforcure.org.uk.');
+    btn.disabled = false; refresh();
+  }
+});
+</script>
+</body>
+</html>

@@ -1608,7 +1608,13 @@ async function loadDashData(force){
   try{ applyShopifyRefunds(sales, await fetchShopifyRefunds(sales.length?sales[0].date:DASH_START_DEFAULT)); }
   catch(e){ refundError=e.message||String(e); console.warn('Refund lookup failed:', e); }
   const invoices=[]; invSnap.forEach(d=>{ const v=d.data(); if(v.status!=='void') invoices.push({id:d.id,...v}); });
-  window._dashData={sales,invoices,refundError,loadedAt:new Date()};
+  // In-house donations (Stripe, charity account) — written by the stripeWebhook Cloud Function
+  let donations=[], donationsError='';
+  try{ const ds=await getDocs(collection(db,'donations')); ds.forEach(d=>donations.push({id:d.id,...d.data()})); }
+  catch(e){ donationsError=e.message||String(e); console.warn('Donations could not be loaded:', e); }
+  donations.forEach(x=>{ x.net=Math.max(0,((x.amountPence||0)-(x.refundedPence||0))/100); });
+  donations.sort((a,b)=>String(a.date).localeCompare(String(b.date)));
+  window._dashData={sales,invoices,refundError,donations,donationsError,loadedAt:new Date()};
   return window._dashData;
 }
 // Reads every Shopify order created since `sinceDate` that has a refund or was cancelled.
@@ -1742,7 +1748,7 @@ async function renderSalesDashboard(force){
     .dash-table td:not(:first-child),.dash-table th:not(:first-child){text-align:right}
   </style>
   <div class="page-title">Sales Dashboard</div>
-  <div class="page-sub">Art sales through Shopify that matched a portal submission, net of refunds and cancellations (each refund is deducted from the month of the original sale). Data loaded ${data.loadedAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}.</div>
+  <div class="page-sub">Art sales through Shopify that matched a portal submission (website donations are shown separately below), net of refunds and cancellations (each refund is deducted from the month of the original sale). Data loaded ${data.loadedAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}.</div>
   ${data.refundError?`<div class="alert alert-warn" style="font-size:13px">Refunds could not be read from Shopify, so the figures below are <strong>before refunds</strong>. (${esc(data.refundError)})</div>`:''}
   <div class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;padding:1rem 1.25rem">
     <div class="field" style="margin:0"><label>From</label><input type="date" id="dash-from" value="${from}"/></div>
@@ -1778,6 +1784,7 @@ async function renderSalesDashboard(force){
       <strong>${um.length} sale${um.length===1?'':'s'} could not be matched to a portal submission</strong>, so category is unknown and AFC share assumes 50%:
       ${um.map(r=>esc(r.piece||'(no name)')+' — '+esc(r.artist)).join('; ')}.</div>`:''; })()}
   ${tbl('By artist','Artist',group(r=>r.artist))}
+  ${dashDonationsHtml(data, from, to)}
   <div class="card">
     <div class="card-title"><span class="pink-dot"></span> All sales in this period (${rows.length})</div>
     ${rows.length?`<div style="overflow-x:auto"><table class="dash-table"><thead><tr><th>Date</th><th style="text-align:left">Piece</th><th style="text-align:left">Artist</th><th style="text-align:left">Channel</th><th>Price</th><th>Refunded</th><th>AFC share</th></tr></thead><tbody>
@@ -1785,6 +1792,71 @@ async function renderSalesDashboard(force){
     </tbody></table></div>`:'<div class="hint">No sales in this period.</div>'}
   </div>`;
 }
+function dashDonationsHtml(data, from, to){
+  const all=data.donations||[];
+  const rows=all.filter(x=>x.date>=from && x.date<=to);
+  window._dashDonations=rows;
+  const total=rows.reduce((t,x)=>t+x.net,0);
+  const ga=rows.filter(x=>x.giftAid && x.net>0);
+  const gaUnclaimed=ga.filter(x=>!x.giftAidClaimedAt);
+  const gaClaimable=gaUnclaimed.reduce((t,x)=>t+x.net*0.25,0);
+  const monthlyDonors=new Set(rows.filter(x=>x.frequency==='monthly').map(x=>x.email)).size;
+  const tile=(l,v,sub)=>`<div class="dash-tile"><div class="detail-label">${l}</div><div class="dash-tile-v">${v}</div>${sub?`<div style="font-size:11px;color:var(--gray-text);margin-top:4px;line-height:1.35">${sub}</div>`:''}</div>`;
+  const err = data.donationsError ? `<div class="alert alert-warn" style="font-size:13px">Donations could not be loaded (${esc(data.donationsError)}). If this says "permission", the Firestore rules need a line allowing admins to read the <code>donations</code> collection.</div>` : '';
+  return `<div class="card">
+    <div class="card-title"><span class="pink-dot"></span> Donations (website, via Stripe)</div>
+    ${err}
+    <div class="dash-tiles" style="margin-bottom:1rem">
+      ${tile('Donations received', gbp0(total), rows.length+' gift'+(rows.length===1?'':'s')+' in this period, net of refunds')}
+      ${tile('Gift Aid to claim', gbp0(gaClaimable), gaUnclaimed.length+' Gift-Aided gift'+(gaUnclaimed.length===1?'':'s')+' not yet claimed')}
+      ${tile('Monthly donors', monthlyDonors, 'Gave monthly in this period')}
+    </div>
+    <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:1rem">
+      <button class="btn btn-primary btn-sm" onclick="dashGiftAidExport()" ${gaUnclaimed.length?'':'disabled'}>⬇ Gift Aid claim file (HMRC)</button>
+      <button class="btn btn-secondary btn-sm" onclick="dashGiftAidMarkClaimed()" ${gaUnclaimed.length?'':'disabled'}>✓ Mark these as claimed</button>
+      <button class="btn btn-secondary btn-sm" onclick="dashDonationsCsv()" ${rows.length?'':'disabled'}>⬇ All donations CSV</button>
+    </div>
+    ${rows.length?`<div style="overflow-x:auto"><table class="dash-table"><thead><tr><th>Date</th><th style="text-align:left">Donor</th><th style="text-align:left">Type</th><th style="text-align:left">For</th><th>Amount</th><th>Gift Aid</th></tr></thead><tbody>
+      ${rows.slice().reverse().map(x=>`<tr${x.net<=0?' style="color:var(--gray-text)"':''}><td>${new Date(x.date+'T12:00:00').toLocaleDateString('en-GB')}</td>
+        <td style="text-align:left">${esc((x.firstName||'')+' '+(x.lastName||''))}<div style="font-size:11px;color:var(--gray-text)">${esc(x.email||'')}</div></td>
+        <td style="text-align:left">${x.frequency==='monthly'?'Monthly':'One-off'}${x.refundedPence?` <span class="badge" style="background:#fdecea;color:#a3261b;border:1px solid #f3b8b1;font-size:10px">${x.net<=0?'Refunded':'Part refund'}</span>`:''}</td>
+        <td style="text-align:left">${esc(x.giftFor||'')}</td>
+        <td>${fmt(x.net)}</td>
+        <td>${x.giftAid&&x.net>0?(x.giftAidClaimedAt?'Claimed':'+'+fmt(x.net*0.25)):'—'}</td></tr>`).join('')}
+    </tbody></table></div>`:'<div class="hint">No website donations in this period yet. JustGiving donations are not included.</div>'}
+  </div>`;
+}
+const dashDownload=(name,lines)=>{
+  const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv'});
+  const a=document.createElement('a'); a.href=URL.createObjectURL(blob); a.download=name; document.body.appendChild(a); a.click(); a.remove();
+};
+const dashQ=x=>'"'+String(x??'').replace(/"/g,'""')+'"';
+const dashGaRows=()=> (window._dashDonations||[]).filter(x=>x.giftAid && x.net>0 && !x.giftAidClaimedAt);
+// Columns match HMRC's Gift Aid schedule spreadsheet, so the rows can be pasted straight in
+window.dashGiftAidExport=function(){
+  const rows=dashGaRows(); if(!rows.length) return;
+  const ddmmyy=d=>{ const [y,m,dd]=d.split('-'); return dd+'/'+m+'/'+y.slice(2); };
+  const lines=[['Title','First name','Last name','House name or number','Postcode','Aggregated donations','Sponsored event','Donation date','Amount'].map(dashQ).join(',')]
+    .concat(rows.map(x=>{ const g=x.giftAidDeclaration||{};
+      return [(x.title||'').slice(0,4),(x.firstName||'').slice(0,35),(x.lastName||'').slice(0,35),(g.house||'').slice(0,40),(g.postcode||'').toUpperCase(),'','',ddmmyy(x.date),x.net.toFixed(2)].map(dashQ).join(','); }));
+  dashDownload('Gift Aid claim '+((window._dash||{}).from||'')+' to '+(((window._dash||{}).to)||new Date().toISOString().slice(0,10))+'.csv', lines);
+  alert(rows.length+' donation'+(rows.length===1?'':'s')+' exported, totalling '+fmt(rows.reduce((t,x)=>t+x.net,0))+'.\n\nPaste the rows into HMRC\'s Gift Aid schedule spreadsheet and submit it through Charities Online. Once HMRC has accepted the claim, come back and press "Mark these as claimed".');
+};
+window.dashGiftAidMarkClaimed=async function(){
+  const rows=dashGaRows(); if(!rows.length) return;
+  if(!confirm('Mark '+rows.length+' Gift-Aided donation'+(rows.length===1?'':'s')+' ('+fmt(rows.reduce((t,x)=>t+x.net,0))+') as claimed from HMRC?\n\nOnly do this once the claim has been submitted. They will not appear in future claim files.')) return;
+  const when=new Date().toISOString(), by=(_currentUser&&_currentUser.email)||'';
+  try{ for(const x of rows) await updateDoc(doc(db,'donations',x.id),{giftAidClaimedAt:when,giftAidClaimedBy:by}); }
+  catch(e){ alert('Could not update: '+e.message+'\n\nIf this says "permission", the Firestore rules need to allow admins to update the donations collection.'); }
+  renderSalesDashboard(true);
+};
+window.dashDonationsCsv=function(){
+  const rows=window._dashDonations||[];
+  const lines=[['Date','Title','First name','Last name','Email','Type','Amount','Refunded','Net','Gift Aid','Gift Aid claimed','House','Street','Town','Postcode','Gift for','Marketing opt-in'].map(dashQ).join(',')]
+    .concat(rows.map(x=>{ const g=x.giftAidDeclaration||{};
+      return [x.date,x.title,x.firstName,x.lastName,x.email,x.frequency==='monthly'?'Monthly':'One-off',((x.amountPence||0)/100).toFixed(2),((x.refundedPence||0)/100).toFixed(2),x.net.toFixed(2),x.giftAid?'Yes':'No',x.giftAidClaimedAt?String(x.giftAidClaimedAt).slice(0,10):'',g.house||'',g.addressLine1||'',g.town||'',g.postcode||'',x.giftFor||'',x.marketingOptIn?'Yes':'No'].map(dashQ).join(','); }));
+  dashDownload('Art for Cure donations '+((window._dash||{}).from||'')+' to '+(((window._dash||{}).to)||new Date().toISOString().slice(0,10))+'.csv', lines);
+};
 window.renderSalesDashboard = renderSalesDashboard;
 window.dashApply = function(){
   const f=document.getElementById('dash-from').value, t=document.getElementById('dash-to').value;

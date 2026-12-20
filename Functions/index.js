@@ -1043,3 +1043,8 @@ exports.acceptTerms = onCall(
     return { ok: true };
   }
 );
+
+// ─────────────────────────────────────────
+// DONATIONS (Stripe, charity account) — see donations.js
+// ─────────────────────────────────────────
+Object.assign(exports, require('./donations'));
