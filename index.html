@@ -272,6 +272,7 @@ body { font-family: var(--font); background: var(--gray-bg); color: var(--dark);
       <button class="nav-tab" id="tab-artist" onclick="showTab('artist')">My Submissions</button>
       <button class="nav-tab" id="tab-sales" onclick="showTab('sales')">My Sales</button>
       <button class="nav-tab" id="tab-invoices" onclick="showTab('invoices')">My Invoices</button>
+      <button class="nav-tab" id="tab-details" onclick="showTab('details')">My Details</button>
       <button class="nav-tab" id="tab-terms" onclick="showTab('terms')">Terms &amp; Conditions</button>
       <button class="nav-tab" id="tab-admin" style="display:none;" onclick="showTab('admin')">Admin Review</button>
       <button class="nav-tab" id="tab-orders" style="display:none;" onclick="showTab('orders')">📦 Orders</button>
@@ -292,6 +293,7 @@ body { font-family: var(--font); background: var(--gray-bg); color: var(--dark);
     <div id="view-artist" style="display:none;"></div>
     <div id="view-sales" style="display:none;"></div>
     <div id="view-invoices" style="display:none;"></div>
+    <div id="view-details" style="display:none;"></div>
     <div id="view-terms" style="display:none;"></div>
     <div id="view-admin" style="display:none;"></div>
     <div id="view-settings" style="display:none;"></div>
@@ -409,7 +411,7 @@ window.closeMobileMenu = function(){
 
 window.showTab = function(tab) {
   closeMobileMenu();
-  ['submit','artist','sales','invoices','terms','admin','orders','settings','volunteers','behalf','trustees'].forEach(t=>{
+  ['submit','artist','sales','invoices','details','terms','admin','orders','settings','volunteers','behalf','trustees'].forEach(t=>{
     document.getElementById('view-'+t).style.display=t===tab?'':'none';
     const el=document.getElementById('tab-'+t); if(el)el.classList.toggle('active',t===tab);
   });
@@ -422,6 +424,7 @@ window.showTab = function(tab) {
   if(tab==='artist' && !_isAdmin) lookupArtist(_currentUser?.email);
   if(tab==='trustees') renderTrusteesHub();
   if(tab==='terms') renderTerms();
+  if(tab==='details') renderMyDetails();
 };
 
 // ─────────────────────────────────────────
@@ -1170,7 +1173,10 @@ async function bootSubmitTab(email){
     const profile = await lookupArtistProfile(email);
     const base = defaultState();
     if(profile){
-      renderSubmit({...base, artist:{name:profile.name||'',email:profile.email||email,mobile:profile.mobile||'',website:profile.website||'',bio:profile.bio||'',photoUrl:profile.photoUrl||''}, profileFound:true});
+      // Artists whose profile has a name start at Artwork Category — their contact details
+      // and bio now live in the My Details tab. (Admins submitting on behalf are unaffected.)
+      const skip = !_isAdmin && !!(profile.name||'').trim();
+      renderSubmit({...base, step: skip?2:1, skipDetails: skip, artist:{name:profile.name||'',email:profile.email||email,mobile:profile.mobile||'',website:profile.website||'',bio:profile.bio||'',photoUrl:profile.photoUrl||''}, profileFound:true});
       return;
     }
     renderSubmit({...base, artist:{...base.artist, email}});
@@ -1189,13 +1195,16 @@ function renderSubmit(state){
     ${_isAdmin?'<a href="#" onclick="event.preventDefault();showTab(\'behalf\')" style="display:inline-block;margin-bottom:12px;color:var(--pink);font-size:13px;text-decoration:none;">← Back to Current Artists</a>':''}
     <div class="page-title">Submit Your Artwork</div>
     <div class="page-sub">Share your work with Art for Cure — we review every submission personally.</div>
-    <div class="steps">
+    ${state.skipDetails?`<div class="steps">
+      <div class="step ${step>2?'done':'active'}">1</div><div class="step-line ${step>=3?'done':''}"></div>
+      <div class="step ${step===3?'active':''}">2</div>
+    </div>`:`<div class="steps">
       <div class="step ${step>=1?'done':'active'}">1</div><div class="step-line ${step>=2?'done':''}"></div>
       <div class="step ${step>1?'done':step===2?'active':''}">2</div><div class="step-line ${step>=3?'done':''}"></div>
       <div class="step ${step>2?'done':step===3?'active':''}">3</div>
-    </div>`;
+    </div>`}`;
 
-  html+=`<div class="card" ${step!==1?'style="display:none"':''} id="s1">
+  if(!state.skipDetails) html+=`<div class="card" ${step!==1?'style="display:none"':''} id="s1">
     <div class="card-title"><span class="pink-dot"></span> Your Details</div>
     ${profileFound?`<div class="profile-found">
       <div><div class="profile-found-name">Welcome back, ${esc(artist.name)}!</div>
@@ -1258,9 +1267,11 @@ function renderSubmit(state){
     <div class="type-selector">
       ${['Painting','Photograph','Print','Sculpture','Ceramic'].map(c=>`<div class="type-btn ${category===c?'selected':''}" onclick="selectCategory('${c}')">${c}</div>`).join('')}
     </div>
-    <div style="display:flex;justify-content:flex-start">
+    ${state.skipDetails
+      ? `<div class="hint" style="margin-top:0.5rem">Submitting as <strong>${esc(artist.name)}</strong> (${esc(artist.email)}). To update your contact details, bio or photo, go to <a href="#" onclick="event.preventDefault();showTab('details')" style="color:var(--pink)">My Details</a>.</div>`
+      : `<div style="display:flex;justify-content:flex-start">
       <button class="btn btn-secondary" onclick="goStep(1)">← Back</button>
-    </div>
+    </div>`}
   </div>`;
 
   if(step>=3&&category){
@@ -1435,6 +1446,11 @@ window.doSubmit = async function(){
   const showIn=readShowIn('p');
   if(!showIn.ids.length){alert('Please tick where this piece will be shown (Online Gallery and/or an exhibition).');return;}
   s.showIn=showIn.ids;
+  if(s.skipDetails){
+    // Pick up any changes made in My Details since this form was opened
+    const fresh = await lookupArtistProfile(s.artist.email).catch(()=>null);
+    if(fresh) s.artist={name:fresh.name||s.artist.name,email:fresh.email||s.artist.email,mobile:fresh.mobile||'',website:fresh.website||'',bio:fresh.bio||'',photoUrl:fresh.photoUrl||''};
+  }
   const btn=document.getElementById('submit-btn');
   btn.disabled=true; btn.textContent='Saving…';
   let docRef;
@@ -1447,7 +1463,7 @@ docRef=await addDoc(collection(db,'submissions'),{
       auditLog:[{ts:now,by:_isAdmin?'Admin':'Artist',note:'Submitted — shown at: '+showIn.names.join(', ')}],createdAt:serverTimestamp()
     });
   }catch(err){alert('Error saving: '+err.message);btn.disabled=false;btn.textContent='Submit for Review ✓';return;}
-  await saveArtistProfile(s.artist);
+  if(!s.skipDetails) await saveArtistProfile(s.artist);
   const imgs=window._pendingImages;
   if(imgs.length>0){
     btn.textContent='Uploading images…';
@@ -1478,8 +1494,128 @@ docRef=await addDoc(collection(db,'submissions'),{
 window.submitAnother = function(){
   const s=window._submitState;
   window._pendingImages=[];
-  renderSubmit({step:2,artist:s.artist,profileFound:true,category:'',
+  renderSubmit({step:2,skipDetails:!!s.skipDetails,artist:s.artist,profileFound:true,category:'',
     piece:{name:'',price:'',medium:'',edition:'One Off',editionNum:'',numDelivered:'',numOrder:'',leadTime:'',dimensions:'',weight:'',plinths:'',framed:'',frameDesc:'',glazed:''}});
+};
+
+// ─────────────────────────────────────────
+// MY DETAILS (artist view) — contact details, bio and photo in one place
+// ─────────────────────────────────────────
+async function renderMyDetails(){
+  const v=document.getElementById('view-details'); if(!v) return;
+  const email=(_currentUser&&_currentUser.email||'').toLowerCase();
+  v.innerHTML='<div class="loading-state"><div class="spinner"></div> Loading your details…</div>';
+  const p=await lookupArtistProfile(email);
+  const a={name:'',mobile:'',website:'',address:'',bio:'',photoUrl:'',...(p||{}),email:(p&&p.email)||email};
+  window._myDetails=a;
+  const words=wc(a.bio);
+  v.innerHTML=`
+    <div class="page-title">My Details</div>
+    <div class="page-sub">Your contact details, bio and photo. These are used for every piece you submit — you only need to update them here when something changes.</div>
+    <div class="card">
+      <div class="card-title"><span class="pink-dot"></span> Contact Details</div>
+      <div class="form-row">
+        <div class="field"><label>Full Name <span class="req">*</span></label><input id="md-name" value="${esc(a.name)}" placeholder="e.g. Jane Smith"/></div>
+        <div class="field"><label>Email Address</label><input value="${esc(a.email)}" readonly/>
+          <span class="hint">This is your login. To change it, please contact Art for Cure.</span></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label>Mobile Number</label><input id="md-mobile" value="${esc(a.mobile)}" placeholder="+44 7700 000000"/></div>
+        <div class="field"><label>Website</label><input id="md-website" value="${esc(a.website)}" placeholder="https://yoursite.com"/></div>
+      </div>
+      <div class="form-row single">
+        <div class="field"><label>Postal Address</label><textarea id="md-address" rows="4">${esc(a.address)}</textarea></div>
+      </div>
+    </div>
+    <div class="card">
+      <div class="card-title"><span class="pink-dot"></span> Bio &amp; Photo</div>
+      <div class="form-row single">
+        <div class="field">
+          <label>Short Bio</label>
+          <textarea id="md-bio" rows="8" oninput="mdWordCount(this)">${esc(a.bio)}</textarea>
+          <div class="word-count ${words>200?'over':''}" id="md-wc">${words}/200 words</div>
+          <span class="hint">Shown on your artist page on the Art for Cure website.</span>
+        </div>
+      </div>
+      <div class="form-row single">
+        <div class="field">
+          <label>Artist Photo — optional</label>
+          <div style="display:flex;align-items:flex-start;gap:14px;flex-wrap:wrap;margin-top:6px;">
+            <div id="md-photo-preview">${a.photoUrl
+              ?`<img src="${esc(a.photoUrl)}" style="max-width:200px;max-height:160px;border-radius:6px;border:1px solid var(--gray-border);object-fit:contain;display:block;"/>`
+              :`<div style="width:80px;height:80px;background:var(--pink-light);border:2px dashed var(--pink-mid);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:28px;">📷</div>`}</div>
+            <div>
+              <label style="cursor:pointer;display:inline-flex;align-items:center;gap:6px;background:var(--white);color:var(--pink);border:1.5px solid var(--pink);border-radius:6px;padding:6px 14px;font-family:var(--font);font-size:12px;font-weight:700;">
+                ${a.photoUrl?'Change Photo':'Upload Photo'}
+                <input type="file" accept="image/*" style="display:none;" onchange="mdPhoto(this.files[0])"/>
+              </label>
+              <button id="md-photo-remove" class="btn btn-sm" style="background:var(--danger-bg);color:var(--danger);border:1px solid var(--danger-border);margin-left:6px;${a.photoUrl?'':'display:none;'}" onclick="mdRemovePhoto()">Remove</button>
+              <div class="hint" style="margin-top:6px;">Max 5MB. Full image saved — not cropped.</div>
+              <div id="md-photo-status" style="font-size:12px;color:var(--success);margin-top:4px;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <div style="display:flex;justify-content:flex-end;gap:10px;align-items:center">
+      <span id="md-save-status" style="font-size:13px;color:var(--success)"></span>
+      <button class="btn btn-primary" id="md-save-btn" onclick="saveMyDetails()">Save My Details</button>
+    </div>`;
+}
+window.mdWordCount = function(el){ const c=wc(el.value), d=document.getElementById('md-wc'); if(d){d.textContent=c+'/200 words';d.className='word-count'+(c>200?' over':'');} };
+window.mdPhoto = async function(file){
+  if(!file) return;
+  if(file.size > 40*1024*1024){ alert('Photo must be under 40MB.'); return; }
+  const status=document.getElementById('md-photo-status'); if(status) status.textContent='Uploading…';
+  try{
+    const email=(window._myDetails||{}).email||'unknown';
+    const shrunk=await shrinkImage(file);
+    const sRef=ref(storage,'artists/'+email.replace(/[^a-z0-9]/gi,'_')+'/photo.'+shrunk.ext);
+    const snap=await uploadBytes(sRef, await shrunk.blob.arrayBuffer(), {contentType: shrunk.type});
+    const url=await getDownloadURL(snap.ref);
+    window._myDetails.photoUrl=url;
+    const pv=document.getElementById('md-photo-preview');
+    if(pv) pv.innerHTML='<img src="'+url+'" style="max-width:200px;max-height:160px;border-radius:6px;border:1px solid var(--gray-border);object-fit:contain;display:block;"/>';
+    const rb=document.getElementById('md-photo-remove'); if(rb) rb.style.display='';
+    if(status) status.textContent='✓ Photo uploaded — press Save My Details to keep it';
+  }catch(e){ if(status) status.textContent='✗ Upload failed: '+e.message; }
+};
+window.mdRemovePhoto = function(){
+  window._myDetails.photoUrl='';
+  const pv=document.getElementById('md-photo-preview');
+  if(pv) pv.innerHTML='<div style="width:80px;height:80px;background:var(--pink-light);border:2px dashed var(--pink-mid);border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:28px;">&#128247;</div>';
+  const rb=document.getElementById('md-photo-remove'); if(rb) rb.style.display='none';
+  const st=document.getElementById('md-photo-status'); if(st) st.textContent='Photo removed — press Save My Details to confirm';
+};
+window.saveMyDetails = async function(){
+  const a=window._myDetails||{};
+  const upd={
+    name:document.getElementById('md-name').value.trim(),
+    mobile:document.getElementById('md-mobile').value.trim(),
+    website:document.getElementById('md-website').value.trim(),
+    address:document.getElementById('md-address').value.trim(),
+    bio:document.getElementById('md-bio').value.trim(),
+    photoUrl:a.photoUrl||'',
+  };
+  if(!upd.name){ alert('Please enter your name.'); return; }
+  if(wc(upd.bio)>200){ alert('Your bio must be 200 words or fewer.'); return; }
+  const btn=document.getElementById('md-save-btn'), st=document.getElementById('md-save-status');
+  btn.disabled=true; btn.textContent='Saving…';
+  const stamp={lastEditedBy:'artist',lastEditedByEmail:(_currentUser&&_currentUser.email)||'',updatedAt:nowStr()};
+  try{
+    if(a.id) await updateDoc(doc(db,'artists',a.id),{...upd,...stamp});
+    else { const r=await addDoc(collection(db,'artists'),{email:a.email.toLowerCase().trim(),...upd,...stamp,createdAt:nowStr()}); a.id=r.id; }
+    Object.assign(a,upd);
+    // Keep the Submit Work form in step with the saved details
+    const s=window._submitState;
+    if(s && !_isAdmin){
+      s.artist={...s.artist,name:upd.name,email:a.email,mobile:upd.mobile,website:upd.website,bio:upd.bio,photoUrl:upd.photoUrl};
+      s.profileFound=true;
+      if(!s.skipDetails && s.step===1){ s.skipDetails=true; s.step=2; renderSubmit(s); }
+    }
+    if(st) st.textContent='✓ Saved';
+  }catch(e){ alert('Could not save your details: '+e.message); }
+  btn.disabled=false; btn.textContent='Save My Details';
 };
 
 // ─────────────────────────────────────────
@@ -2367,14 +2503,20 @@ function renderArtistDetails(subs, salesMap){
   const emailsHere = [...new Set(subs.map(s=>(s.artist?.email||'').toLowerCase()).filter(Boolean))];
   const bioEmail = (_isAdmin && emailsHere.length===1) ? emailsHere[0] : '';
   let panel = window._artistDetailsPanel||'current';
-  if(panel==='bio' && !bioEmail) panel='current';
+  if((panel==='bio'||panel==='contact') && !bioEmail) panel='current';
   const tabsHtml = `
     <div class="filter-bar">
       <button class="btn btn-sm ${panel==='current'?'btn-primary':'btn-secondary'}" onclick="switchArtistDetailsPanel('current')">Live Work (${active.length})</button>
       <button class="btn btn-sm ${panel==='sold'?'btn-primary':'btn-secondary'}" onclick="switchArtistDetailsPanel('sold')">💰 Sold Work (${sold.length})</button>
       <button class="btn btn-sm ${panel==='archived'?'btn-primary':'btn-secondary'}" onclick="switchArtistDetailsPanel('archived')">📁 Archive (${archived.length})</button>
       ${bioEmail?`<button class="btn btn-sm ${panel==='bio'?'btn-primary':'btn-secondary'}" onclick="switchArtistDetailsPanel('bio')">📝 Bio</button>`:''}
+      ${bioEmail?`<button class="btn btn-sm ${panel==='contact'?'btn-primary':'btn-secondary'}" onclick="switchArtistDetailsPanel('contact')">📇 Contact Details</button>`:''}
     </div>`;
+  if(panel==='contact' && bioEmail){
+    el.innerHTML = tabsHtml + '<div id="artist-contact-panel"><div class="loading-state"><div class="spinner"></div> Loading contact details…</div></div>';
+    renderArtistContactPanel(bioEmail, subs[0].artist?.name||'', subs);
+    return;
+  }
   if(panel==='bio' && bioEmail){
     el.innerHTML = tabsHtml + '<div id="artist-bio-panel"><div class="loading-state"><div class="spinner"></div> Loading bio…</div></div>';
     renderArtistBioPanel(bioEmail, subs[0].artist?.name||'');
@@ -2747,6 +2889,83 @@ window.saveArtistBio = async function(){
   if(words>200 && !confirm(`This bio is ${words} words (the usual limit is 200). Save anyway?`)) return;
   await saveArtistProfile({ email:p.email, name:p.name||'', bio });
   switchArtistDetailsPanel('bio');
+};
+
+// ── Contact Details tab (Current Artists → artist) ──
+// Reads the artist's profile (artists collection). If the profile has no mobile/website,
+// falls back to the most recent submission that has them. Email is the artist's login and
+// the key that links everything, so it is shown but not editable here.
+async function renderArtistContactPanel(email, name, subs){
+  const box = document.getElementById('artist-contact-panel'); if(!box) return;
+  const p = await lookupArtistProfile(email);
+  const latest = (subs||[]).slice().reverse();
+  const fromSub = k => { const s = latest.find(x=>x.artist && x.artist[k]); return s ? s.artist[k] : ''; };
+  const c = {
+    id: p && p.id,
+    name: (p && p.name) || name || '',
+    email: (p && p.email) || email,
+    mobile: (p && p.mobile) || fromSub('mobile'),
+    website: (p && p.website) || fromSub('website'),
+    address: (p && p.address) || '',
+    contactNotes: (p && p.contactNotes) || '',
+  };
+  window._artistContact = c;
+  const href = u => /^https?:\/\//i.test(u) ? u : 'https://'+u;
+  box.innerHTML = `<div class="card">
+    <div class="sub-header">
+      <div><div class="sub-artist">${esc(c.name)}</div>
+        <div class="sub-piece">${p&&p.updatedAt?'Profile last updated '+esc(p.updatedAt):'No profile on file yet'}</div></div>
+    </div>
+    <div id="artist-contact-view">
+      <div class="detail-grid" style="margin-top:0.75rem">
+        <div><div class="detail-label">Email</div><div class="detail-value"><a href="mailto:${esc(c.email)}">${esc(c.email)}</a></div></div>
+        <div><div class="detail-label">Mobile</div><div class="detail-value">${c.mobile?`<a href="tel:${esc(c.mobile.replace(/\s+/g,''))}">${esc(c.mobile)}</a>`:'—'}</div></div>
+        <div><div class="detail-label">Website</div><div class="detail-value">${c.website?`<a href="${esc(href(c.website))}" target="_blank" rel="noopener">${esc(c.website)}</a>`:'—'}</div></div>
+        <div><div class="detail-label">Postal Address</div><div class="detail-value" style="white-space:pre-wrap">${c.address?esc(c.address):'—'}</div></div>
+      </div>
+      ${c.contactNotes?`<div style="margin-top:0.75rem"><div class="detail-label">Notes</div><div class="detail-value" style="white-space:pre-wrap">${esc(c.contactNotes)}</div></div>`:''}
+      <div style="margin-top:1rem;display:flex;gap:8px;flex-wrap:wrap">
+        <button class="btn btn-secondary btn-sm" onclick="copyArtistContact()">📋 Copy details</button>
+        <button class="btn btn-primary btn-sm" onclick="editArtistContact()">✎ Edit contact details</button>
+      </div>
+    </div>
+  </div>`;
+}
+window.copyArtistContact = async function(){
+  const c = window._artistContact||{};
+  const txt = [c.name, c.email, c.mobile, c.website, c.address].filter(Boolean).join('\n');
+  try{ await navigator.clipboard.writeText(txt); alert('Contact details copied.'); }
+  catch(e){ prompt('Copy the details below (Ctrl+C):', txt); }
+};
+window.editArtistContact = function(){
+  const v = document.getElementById('artist-contact-view'); if(!v) return;
+  const c = window._artistContact||{};
+  v.innerHTML = `<div style="margin-top:0.75rem">
+      <div class="field"><label>Email (login — cannot be changed here)</label><input value="${esc(c.email||'')}" disabled/></div>
+      <div class="field"><label>Mobile Number</label><input id="ac-mobile" value="${esc(c.mobile||'')}" placeholder="+44 7700 000000"/></div>
+      <div class="field"><label>Website</label><input id="ac-website" value="${esc(c.website||'')}" placeholder="https://"/></div>
+      <div class="field"><label>Postal Address</label><textarea id="ac-address" rows="4" style="width:100%;font:inherit">${esc(c.address||'')}</textarea></div>
+      <div class="field"><label>Notes (admin only)</label><textarea id="ac-notes" rows="3" style="width:100%;font:inherit">${esc(c.contactNotes||'')}</textarea></div>
+      <div style="display:flex;gap:8px">
+        <button class="btn btn-primary btn-sm" onclick="saveArtistContact()">Save contact details</button>
+        <button class="btn btn-secondary btn-sm" onclick="switchArtistDetailsPanel('contact')">Cancel</button>
+      </div>
+    </div>`;
+};
+window.saveArtistContact = async function(){
+  const c = window._artistContact||{}; if(!c.email){ alert('No artist email found.'); return; }
+  const upd = {
+    mobile: document.getElementById('ac-mobile').value.trim(),
+    website: document.getElementById('ac-website').value.trim(),
+    address: document.getElementById('ac-address').value.trim(),
+    contactNotes: document.getElementById('ac-notes').value.trim(),
+    lastEditedBy: 'admin', lastEditedByEmail: (_currentUser&&_currentUser.email)||'', updatedAt: nowStr(),
+  };
+  try{
+    if(c.id) await updateDoc(doc(db,'artists',c.id), upd);
+    else await addDoc(collection(db,'artists'), { email: c.email.toLowerCase().trim(), name: c.name||'', ...upd, createdAt: nowStr() });
+  }catch(e){ alert('Could not save contact details: '+e.message); return; }
+  switchArtistDetailsPanel('contact');
 };
 
 window.switchArtistDetailsPanel = function(panel){
@@ -4091,6 +4310,7 @@ onAuthStateChanged(auth, async (user) => {
     document.getElementById('tab-submit').style.display = (_isAdmin||_isTrustee) ? 'none' : '';
     document.getElementById('tab-artist').style.display = (_isAdmin||_isTrustee) ? 'none' : '';
     document.getElementById('tab-sales').style.display = (_isAdmin||_isTrustee) ? 'none' : '';
+    document.getElementById('tab-details').style.display = (_isAdmin||_isTrustee) ? 'none' : '';
     document.getElementById('tab-invoices').style.display = isPureTrustee ? 'none' : '';
     // Trustee-only tab — Minutes / Live & Previous Grant Applications, hidden from everyone else
     document.getElementById('tab-trustees').style.display = _isTrustee ? '' : 'none';
@@ -4124,6 +4344,7 @@ onAuthStateChanged(auth, async (user) => {
       showTab('invoices');
     } else if(!_isAdmin && deepLinkTab==='sales') showTab('sales');
     else if(!_isAdmin && deepLinkTab==='artist') showTab('artist');
+    else if(!_isAdmin && deepLinkTab==='details') showTab('details');
     else if(!_isAdmin) showTab('submit');
     else showTab('admin');
 
