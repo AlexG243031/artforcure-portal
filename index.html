@@ -1584,12 +1584,72 @@ async function loadDashData(force){
     const isEx = x.saleType==='collect' || !!x.exhibitionId;
     sales.push({ id:d.id, date, artist:x.artistName||sub.artist?.name||x.artistEmail||'Unknown', piece:x.pieceName||sub.piece?.name||'',
       price, category, pct, afc: price*pct/100, channel: isEx ? (x.exhibitionName||'Exhibition') : 'Online Gallery', isEx,
-      buyer:x.buyerName||'', fulfilled:!!x.fulfilled, matched:how, submissionId:x.submissionId||'' });
+      buyer:x.buyerName||'', fulfilled:!!x.fulfilled, matched:how, submissionId:x.submissionId||'',
+      refunded:0, refundDate:'', cancelled:false });
   });
   sales.sort((a,b)=>a.date.localeCompare(b.date));
+  // Refunds and cancellations from Shopify, deducted from the sale they belong to
+  let refundError='';
+  try{ applyShopifyRefunds(sales, await fetchShopifyRefunds(sales.length?sales[0].date:DASH_START_DEFAULT)); }
+  catch(e){ refundError=e.message||String(e); console.warn('Refund lookup failed:', e); }
   const invoices=[]; invSnap.forEach(d=>{ const v=d.data(); if(v.status!=='void') invoices.push({id:d.id,...v}); });
-  window._dashData={sales,invoices,loadedAt:new Date()};
+  window._dashData={sales,invoices,refundError,loadedAt:new Date()};
   return window._dashData;
+}
+// Reads every Shopify order created since `sinceDate` that has a refund or was cancelled.
+// Returns { orderLegacyId: { cancelled, refunds:[{date, lines:{lineItemLegacyId: amount}, unallocated}] } }
+async function fetchShopifyRefunds(sinceDate){
+  const d0=new Date(sinceDate+'T00:00:00Z'); d0.setUTCDate(d0.getUTCDate()-7);
+  const q=`created_at:>=${d0.toISOString().slice(0,10)}`;
+  const out={}; let after=null;
+  const gid = g => String(g||'').split('/').pop();
+  for(let page=0; page<40; page++){
+    const d=await shopifyGraphQL(`query($q:String!,$after:String){ orders(first:100, query:$q, after:$after){
+      pageInfo{ hasNextPage endCursor }
+      edges{ node{ legacyResourceId cancelledAt
+        refunds{ createdAt totalRefundedSet{ shopMoney{ amount } }
+          refundLineItems(first:50){ edges{ node{ quantity lineItem{ id } subtotalSet{ shopMoney{ amount } } } } } } } } } }`,
+      { q, after });
+    const conn=d.orders;
+    conn.edges.forEach(({node:o})=>{
+      const refunds=(o.refunds||[]).map(r=>{
+        const lines={}; let linesTotal=0;
+        (r.refundLineItems?.edges||[]).forEach(({node:l})=>{ const a=parseFloat(l.subtotalSet?.shopMoney?.amount)||0; const k=gid(l.lineItem?.id); lines[k]=(lines[k]||0)+a; linesTotal+=a; });
+        const total=parseFloat(r.totalRefundedSet?.shopMoney?.amount)||0;
+        return { date:String(r.createdAt||'').slice(0,10), lines, unallocated: linesTotal>0 ? 0 : total };
+      }).filter(r=>Object.keys(r.lines).length || r.unallocated>0);
+      if(o.cancelledAt || refunds.length) out[String(o.legacyResourceId)]={ cancelled:!!o.cancelledAt, cancelledAt:String(o.cancelledAt||'').slice(0,10), refunds };
+    });
+    if(!conn.pageInfo.hasNextPage) break;
+    after=conn.pageInfo.endCursor;
+  }
+  return out;
+}
+// Sale ids are "<orderId>_<lineItemId>". Line refunds go to their own line; a refund of an
+// amount with no items attached is shared across the order's art sales in proportion to price.
+function applyShopifyRefunds(sales, map){
+  const byOrder={};
+  sales.forEach(r=>{ const [oid]=r.id.split('_'); (byOrder[oid]=byOrder[oid]||[]).push(r); });
+  Object.entries(map).forEach(([oid,info])=>{
+    const rows=byOrder[oid]; if(!rows) return;
+    const orderTotal=rows.reduce((t,r)=>t+r.price,0)||1;
+    info.refunds.forEach(rf=>{
+      rows.forEach(r=>{
+        const lid=r.id.split('_')[1];
+        let amt=rf.lines[lid]||0;
+        if(rf.unallocated) amt+=rf.unallocated*r.price/orderTotal;
+        if(amt>0){ r.refunded+=amt; if(!r.refundDate||rf.date>r.refundDate) r.refundDate=rf.date; }
+      });
+    });
+    // A cancelled order with nothing refunded (e.g. never paid) still isn't a sale
+    if(info.cancelled) rows.forEach(r=>{ r.cancelled=true; if(r.refunded<r.price){ r.refunded=r.price; r.refundDate=r.refundDate||info.cancelledAt; } });
+  });
+  sales.forEach(r=>{
+    r.refunded=Math.min(r.price, Math.round(r.refunded*100)/100);
+    r.net=r.price-r.refunded;
+    r.fullyRefunded = r.refunded>0 && r.net<0.005;
+    r.netAfc = r.price ? r.afc*(r.net/r.price) : 0;
+  });
 }
 function dashMonths(from,to){
   const out=[]; let y=+from.slice(0,4), m=+from.slice(5,7);
@@ -1608,21 +1668,24 @@ async function renderSalesDashboard(force){
   const today=new Date().toISOString().slice(0,10);
   const from=window._dash.from||DASH_START_DEFAULT, to=window._dash.to||today;
   const rows=data.sales.filter(r=>r.date>=from && r.date<=to);
-  const total=rows.reduce((t,r)=>t+r.price,0), afc=rows.reduce((t,r)=>t+r.afc,0);
+  rows.forEach(r=>{ if(r.net==null){ r.net=r.price; r.netAfc=r.afc; r.refunded=r.refunded||0; } });
+  const gross=rows.reduce((t,r)=>t+r.price,0), refunds=rows.reduce((t,r)=>t+r.refunded,0);
+  const total=gross-refunds, afc=rows.reduce((t,r)=>t+r.netAfc,0);
+  const netPieces=rows.filter(r=>!r.fullyRefunded).length, nRefunded=rows.filter(r=>r.refunded>0).length;
   const owed=data.invoices.filter(i=>i.status==='unpaid'||i.status==='draft').reduce((t,i)=>t+(parseFloat(i.amountOwed)||0),0);
   const paid=data.invoices.filter(i=>i.status==='paid').reduce((t,i)=>t+(parseFloat(i.amountOwed)||0),0);
   window._dashRows=rows;
 
   // Monthly figures
   const months=dashMonths(from,to);
-  const byMonth={}; months.forEach(k=>byMonth[k]={online:0,ex:0,n:0,afc:0});
-  rows.forEach(r=>{ const b=byMonth[r.date.slice(0,7)]; if(!b) return; if(r.isEx) b.ex+=r.price; else b.online+=r.price; b.n++; b.afc+=r.afc; });
+  const byMonth={}; months.forEach(k=>byMonth[k]={online:0,ex:0,n:0,afc:0,refunds:0});
+  rows.forEach(r=>{ const b=byMonth[r.date.slice(0,7)]; if(!b) return; if(r.isEx) b.ex+=r.net; else b.online+=r.net; if(!r.fullyRefunded) b.n++; b.afc+=r.netAfc; b.refunds+=r.refunded; });
   const maxM=Math.max(1,...months.map(k=>byMonth[k].online+byMonth[k].ex));
   const chartH=220;
   const bars=months.map(k=>{
     const b=byMonth[k], tot=b.online+b.ex;
     const hO=Math.round(b.online/maxM*chartH), hE=Math.round(b.ex/maxM*chartH);
-    const tip=`${dashMonthLabel(k)}: ${gbp0(tot)} from ${b.n} piece${b.n===1?'':'s'} (online ${gbp0(b.online)}, exhibition ${gbp0(b.ex)})`;
+    const tip=`${dashMonthLabel(k)}: ${gbp0(tot)} net from ${b.n} piece${b.n===1?'':'s'} (online ${gbp0(b.online)}, exhibition ${gbp0(b.ex)}${b.refunds?', after '+gbp0(b.refunds)+' refunded':''})`;
     return `<div class="dash-col" title="${esc(tip)}" tabindex="0" aria-label="${esc(tip)}">
       <div class="dash-val">${tot?gbp0(tot):''}</div>
       <div class="dash-stack" style="height:${chartH}px">
@@ -1633,7 +1696,7 @@ async function renderSalesDashboard(force){
     </div>`;
   }).join('');
 
-  const group=(keyFn)=>{ const g={}; rows.forEach(r=>{ const k=keyFn(r); g[k]=g[k]||{n:0,v:0,afc:0}; g[k].n++; g[k].v+=r.price; g[k].afc+=r.afc; }); return Object.entries(g).sort((a,b)=>b[1].v-a[1].v); };
+  const group=(keyFn)=>{ const g={}; rows.forEach(r=>{ const k=keyFn(r); g[k]=g[k]||{n:0,v:0,afc:0}; if(!r.fullyRefunded) g[k].n++; g[k].v+=r.net; g[k].afc+=r.netAfc; }); return Object.entries(g).filter(([k,x])=>x.n||x.v>0).sort((a,b)=>b[1].v-a[1].v); };
   const tbl=(title,head,entries)=>`<div class="card">
       <div class="card-title"><span class="pink-dot"></span> ${title}</div>
       ${entries.length?`<table class="dash-table"><thead><tr><th>${head}</th><th>Pieces</th><th>Sales</th><th>AFC share</th><th>% of sales</th></tr></thead><tbody>
@@ -1664,7 +1727,8 @@ async function renderSalesDashboard(force){
     .dash-table td:not(:first-child),.dash-table th:not(:first-child){text-align:right}
   </style>
   <div class="page-title">Sales Dashboard</div>
-  <div class="page-sub">Art sales through Shopify that matched a portal submission. Data loaded ${data.loadedAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}.</div>
+  <div class="page-sub">Art sales through Shopify that matched a portal submission, net of refunds and cancellations (each refund is deducted from the month of the original sale). Data loaded ${data.loadedAt.toLocaleTimeString('en-GB',{hour:'2-digit',minute:'2-digit'})}.</div>
+  ${data.refundError?`<div class="alert alert-warn" style="font-size:13px">Refunds could not be read from Shopify, so the figures below are <strong>before refunds</strong>. (${esc(data.refundError)})</div>`:''}
   <div class="card" style="display:flex;gap:12px;align-items:flex-end;flex-wrap:wrap;padding:1rem 1.25rem">
     <div class="field" style="margin:0"><label>From</label><input type="date" id="dash-from" value="${from}"/></div>
     <div class="field" style="margin:0"><label>To</label><input type="date" id="dash-to" value="${to}"/></div>
@@ -1674,10 +1738,10 @@ async function renderSalesDashboard(force){
     <button class="btn btn-secondary btn-sm" onclick="dashCsv()">⬇ Download CSV</button>
   </div>
   <div class="dash-tiles">
-    ${tile('Total sales', gbp0(total))}
-    ${tile('Pieces sold', rows.length)}
-    ${tile('Average sale', rows.length?gbp0(total/rows.length):'—')}
-    ${tile('AFC share', gbp0(afc), 'Commission at each piece’s rate')}
+    ${tile('Net sales', gbp0(total), refunds?`${gbp0(gross)} sold less ${gbp0(refunds)} refunded`:'No refunds in this period')}
+    ${tile('Pieces sold', netPieces, nRefunded?`${nRefunded} refunded or cancelled`:'')}
+    ${tile('Average sale', netPieces?gbp0(total/netPieces):'—')}
+    ${tile('AFC share', gbp0(afc), 'Net of refunds, at each piece’s rate')}
     ${tile('Owed to artists now', gbp0(owed), 'Draft + awaiting payment invoices')}
     ${tile('Paid to artists', gbp0(paid), 'All paid invoices to date')}
   </div>
@@ -1685,11 +1749,14 @@ async function renderSalesDashboard(force){
     <div class="card-title"><span class="pink-dot"></span> Sales by month</div>
     <div class="dash-legend"><span style="--c:var(--dash-online)">Online Gallery</span><span style="--c:var(--dash-ex)">Exhibition</span></div>
     <div class="dash-chart">${bars}</div>
-    <table class="dash-table" style="margin-top:1rem"><thead><tr><th>Month</th><th>Pieces</th><th>Online</th><th>Exhibition</th><th>Total</th><th>AFC share</th></tr></thead><tbody>
-      ${months.map(k=>{const b=byMonth[k];return `<tr><td>${dashMonthLabel(k)}</td><td>${b.n}</td><td>${gbp0(b.online)}</td><td>${gbp0(b.ex)}</td><td><strong>${gbp0(b.online+b.ex)}</strong></td><td>${gbp0(b.afc)}</td></tr>`;}).join('')}
-      <tr><td><strong>Total</strong></td><td><strong>${rows.length}</strong></td><td><strong>${gbp0(rows.filter(r=>!r.isEx).reduce((t,r)=>t+r.price,0))}</strong></td><td><strong>${gbp0(rows.filter(r=>r.isEx).reduce((t,r)=>t+r.price,0))}</strong></td><td><strong>${gbp0(total)}</strong></td><td><strong>${gbp0(afc)}</strong></td></tr>
+    <table class="dash-table" style="margin-top:1rem"><thead><tr><th>Month</th><th>Pieces</th><th>Online</th><th>Exhibition</th><th>Refunded</th><th>Net total</th><th>AFC share</th></tr></thead><tbody>
+      ${months.map(k=>{const b=byMonth[k];return `<tr><td>${dashMonthLabel(k)}</td><td>${b.n}</td><td>${gbp0(b.online)}</td><td>${gbp0(b.ex)}</td><td>${b.refunds?'−'+gbp0(b.refunds):'—'}</td><td><strong>${gbp0(b.online+b.ex)}</strong></td><td>${gbp0(b.afc)}</td></tr>`;}).join('')}
+      <tr><td><strong>Total</strong></td><td><strong>${netPieces}</strong></td><td><strong>${gbp0(rows.filter(r=>!r.isEx).reduce((t,r)=>t+r.net,0))}</strong></td><td><strong>${gbp0(rows.filter(r=>r.isEx).reduce((t,r)=>t+r.net,0))}</strong></td><td><strong>${refunds?'−'+gbp0(refunds):'—'}</strong></td><td><strong>${gbp0(total)}</strong></td><td><strong>${gbp0(afc)}</strong></td></tr>
     </tbody></table>
   </div>
+  ${(()=>{ const rf=rows.filter(r=>r.refunded>0); return rf.length?`<div class="alert alert-warn" style="font-size:13px">
+      <strong>${rf.length} sale${rf.length===1?' has':'s have'} been refunded or cancelled.</strong> If an artist invoice was raised for ${rf.length===1?'it':'them'}, check it in My Invoices and void or recalculate it:
+      ${rf.map(r=>esc(r.piece)+' — '+esc(r.artist)+' (−'+fmt(r.refunded)+')').join('; ')}.</div>`:''; })()}
   ${tbl('By channel','Channel',group(r=>r.channel))}
   ${tbl('By category','Category',group(r=>r.category))}
   ${(()=>{ const um=rows.filter(r=>r.matched==='none'); return um.length?`<div class="alert alert-warn" style="margin:-0.75rem 0 1.5rem;font-size:13px">
@@ -1698,8 +1765,8 @@ async function renderSalesDashboard(force){
   ${tbl('By artist','Artist',group(r=>r.artist))}
   <div class="card">
     <div class="card-title"><span class="pink-dot"></span> All sales in this period (${rows.length})</div>
-    ${rows.length?`<div style="overflow-x:auto"><table class="dash-table"><thead><tr><th>Date</th><th>Piece</th><th>Artist</th><th>Channel</th><th>Price</th><th>AFC share</th></tr></thead><tbody>
-      ${rows.slice().reverse().map(r=>`<tr><td>${new Date(r.date+'T12:00:00').toLocaleDateString('en-GB')}</td><td style="text-align:left">${esc(r.piece)}</td><td style="text-align:left">${esc(r.artist)}</td><td style="text-align:left">${esc(r.channel)}</td><td>${fmt(r.price)}</td><td>${fmt(r.afc)} (${r.pct}%)</td></tr>`).join('')}
+    ${rows.length?`<div style="overflow-x:auto"><table class="dash-table"><thead><tr><th>Date</th><th style="text-align:left">Piece</th><th style="text-align:left">Artist</th><th style="text-align:left">Channel</th><th>Price</th><th>Refunded</th><th>AFC share</th></tr></thead><tbody>
+      ${rows.slice().reverse().map(r=>`<tr${r.fullyRefunded?' style="color:var(--gray-text)"':''}><td>${new Date(r.date+'T12:00:00').toLocaleDateString('en-GB')}</td><td style="text-align:left">${r.fullyRefunded?'<s>'+esc(r.piece)+'</s>':esc(r.piece)}${r.refunded?` <span class="badge" style="background:#fdecea;color:#a3261b;border:1px solid #f3b8b1;font-size:10px">${r.cancelled?'Cancelled':r.fullyRefunded?'Refunded':'Part refund'}${r.refundDate?' '+new Date(r.refundDate+'T12:00:00').toLocaleDateString('en-GB'):''}</span>`:''}</td><td style="text-align:left">${esc(r.artist)}</td><td style="text-align:left">${esc(r.channel)}</td><td>${fmt(r.price)}</td><td>${r.refunded?'−'+fmt(r.refunded):'—'}</td><td>${fmt(r.netAfc)} (${r.pct}%)</td></tr>`).join('')}
     </tbody></table></div>`:'<div class="hint">No sales in this period.</div>'}
   </div>`;
 }
@@ -1713,8 +1780,8 @@ window.dashReset = function(){ window._dash={from:DASH_START_DEFAULT,to:''}; ren
 window.dashCsv = function(){
   const rows=window._dashRows||[];
   const q=x=>'"'+String(x??'').replace(/"/g,'""')+'"';
-  const lines=[['Date','Piece','Artist','Category','Channel','Sale price','Commission %','AFC share','Buyer','Fulfilled'].map(q).join(',')]
-    .concat(rows.map(r=>[r.date,r.piece,r.artist,r.category,r.channel,r.price.toFixed(2),r.pct,r.afc.toFixed(2),r.buyer,r.fulfilled?'Yes':'No'].map(q).join(',')));
+  const lines=[['Date','Piece','Artist','Category','Channel','Sale price','Refunded','Refund date','Net sale','Commission %','AFC share (net)','Buyer','Fulfilled'].map(q).join(',')]
+    .concat(rows.map(r=>[r.date,r.piece,r.artist,r.category,r.channel,r.price.toFixed(2),(r.refunded||0).toFixed(2),r.refundDate||'',(r.net??r.price).toFixed(2),r.pct,(r.netAfc??r.afc).toFixed(2),r.buyer,r.fulfilled?'Yes':'No'].map(q).join(',')));
   const blob=new Blob(['\ufeff'+lines.join('\r\n')],{type:'text/csv'});
   const a=document.createElement('a'); a.href=URL.createObjectURL(blob);
   a.download='Art for Cure sales '+((window._dash||{}).from||'')+' to '+(((window._dash||{}).to)||new Date().toISOString().slice(0,10))+'.csv';
