@@ -461,6 +461,7 @@ window.adminEditSubmission = async function(id){
   window._adminEditExhibitions = await loadExhibitionsList().catch(()=>[]);
   window._adminEditSub=sub;
   window._adminEditOriginalCategory=sub.category;
+  window._adminEditImages=[...(sub.images||[])]; window._adminEditNewImages=[];
   window._adminEditContainerId='view-admin';
   window._adminEditReturn=function(){ renderAdmin(); };
   renderAdminEditForm(sub);
@@ -471,6 +472,7 @@ window.adminEditFromArtistView = async function(id){
   window._adminEditExhibitions = await loadExhibitionsList().catch(()=>[]);
   window._adminEditSub=sub;
   window._adminEditOriginalCategory=sub.category;
+  window._adminEditImages=[...(sub.images||[])]; window._adminEditNewImages=[];
   window._adminEditContainerId='artist-details';
   window._adminEditReturn=function(){ lookupArtist(sub.artist.email); };
   renderAdminEditForm(sub);
@@ -520,13 +522,56 @@ function renderAdminEditForm(sub){
       ${(()=>{ const sel=sub.showIn&&sub.showIn.length?sub.showIn:['online']; const today=new Date().toISOString().slice(0,10);
         const opts=(window._adminEditExhibitions||[]).filter(e=>sel.includes(e.id)||(!e.closedAt&&(!e.end||e.end>=today)));
         return showInPickerHtml('aep', opts, sel, false); })()}
+      <div class="divider"></div>
+      <div class="card-title" style="border-bottom:none;padding-bottom:0;margin-bottom:.75rem">
+        <span class="pink-dot"></span> Images <span id="admin-edit-img-count" class="img-count-badge">0/4</span>
+      </div>
+      <div id="admin-edit-images"></div>
+      <div id="admin-edit-upload-progress"></div>
       <div style="display:flex;gap:10px;justify-content:flex-end;margin-top:1.25rem">
         <button class="btn btn-secondary" onclick="cancelAdminEdit()">Cancel</button>
         <button class="btn btn-primary" id="admin-save-edit-btn" onclick="saveAdminEdit('${sub.id}')">Save Changes</button>
       </div>
     </div>`;
   window._adminEditEdition=p.edition;
+  renderAdminEditImages();
 }
+// Images block for the admin edit form — re-renders only itself, so typed
+// field values elsewhere on the form are never lost when adding/removing.
+function renderAdminEditImages(){
+  const box=document.getElementById('admin-edit-images'); if(!box)return;
+  const ex=window._adminEditImages||[], ni=window._adminEditNewImages||[], total=ex.length+ni.length;
+  box.innerHTML=`
+    ${ex.length?`<div style="margin-bottom:1rem"><div class="detail-label" style="margin-bottom:8px">Current images — click ✕ to remove</div>
+      <div class="img-previews">${ex.map((img,i)=>`
+        <div class="img-thumb"><img src="${esc(img.url)}" loading="lazy"/>
+        <button class="img-thumb-remove" onclick="removeAdminEditExisting(${i})">✕</button></div>`).join('')}</div></div>`
+      :'<div class="detail-label" style="margin-bottom:8px">No images yet.</div>'}
+    ${ni.length?`<div style="margin-bottom:1rem"><div class="detail-label" style="margin-bottom:8px">New images — uploaded when you click Save Changes</div>
+      <div class="img-previews">${ni.map((img,i)=>`
+        <div class="img-thumb"><img src="${img.dataUrl}"/>
+        <button class="img-thumb-remove" onclick="removeAdminEditNew(${i})">✕</button></div>`).join('')}</div></div>`:''}
+    <div class="img-upload-area" ${total>=4?'style="opacity:0.5;pointer-events:none"':''}
+      ondragover="event.preventDefault();this.classList.add('drag-over')"
+      ondragleave="this.classList.remove('drag-over')"
+      ondrop="event.preventDefault();this.classList.remove('drag-over');handleAdminEditNewImages(event.dataTransfer.files)">
+      <input type="file" accept="image/*" multiple onchange="handleAdminEditNewImages(this.files)" ${total>=4?'disabled':''}>
+      <div class="img-upload-icon">🖼️</div><div class="img-upload-label">${total?'Add more images':'Add images'}</div>
+      <div class="img-upload-hint">Up to 4 total — drag and drop or click</div>
+    </div>`;
+  const c=document.getElementById('admin-edit-img-count'); if(c)c.textContent=total+'/4';
+}
+window.removeAdminEditExisting=function(i){ window._adminEditImages.splice(i,1); renderAdminEditImages(); };
+window.removeAdminEditNew=function(i){ window._adminEditNewImages.splice(i,1); renderAdminEditImages(); };
+window.handleAdminEditNewImages=function(files){
+  const rem=4-(window._adminEditImages||[]).length-(window._adminEditNewImages||[]).length;
+  if(rem<=0){alert('Maximum 4 images total.');return;}
+  Array.from(files).slice(0,rem).forEach(file=>{
+    if(!file.type.startsWith('image/')){alert('Image files only.');return;}
+    if(file.size>40*1024*1024){alert(file.name+' is over 40MB.');return;}
+    const r=new FileReader(); r.onload=e=>{window._adminEditNewImages.push({file,dataUrl:e.target.result});renderAdminEditImages();}; r.readAsDataURL(file);
+  });
+};
 window.selectAdminEditEdition=function(ed){
   window._adminEditEdition=ed;
   const scope=document.getElementById(window._adminEditContainerId||'view-admin')||document;
@@ -581,11 +626,35 @@ window.saveAdminEdit=async function(id){
   const si=readShowIn('aep');
   if(!si.ids.length){alert('Please tick at least one place this piece will be shown.');btn.disabled=false;btn.textContent='Save Changes';return;}
   const catChanged=newCategory!==window._adminEditOriginalCategory;
-  const now=nowStr(), newLog=[...(sub.auditLog||[]),{ts:now,by:'Admin',note:catChanged?`Submission edited by admin (category changed from ${window._adminEditOriginalCategory} to ${newCategory})`:'Submission edited by admin'}];
+  let finalImages=[...(window._adminEditImages||[])];
+  const newImgs=window._adminEditNewImages||[];
+  if(newImgs.length){
+    btn.textContent='Uploading images…';
+    const pd=document.getElementById('admin-edit-upload-progress');
+    if(pd)pd.innerHTML=newImgs.map((_,i)=>`<div style="margin-top:6px">
+      <div style="display:flex;justify-content:space-between;font-size:12px;color:var(--gray-text);margin-bottom:3px">
+        <span>New image ${i+1}</span><span id="prog-label-${i}">Uploading…</span></div>
+      <div class="progress-bar-wrap"><div class="progress-bar-fill" id="prog-${i}" style="width:0%"></div></div></div>`).join('')+'<div id="img-upload-errors"></div>';
+    window._pendingImages=newImgs;
+    const uploaded=await uploadImages(id);
+    window._pendingImages=[];
+    if(uploaded.length<newImgs.length){
+      alert((newImgs.length-uploaded.length)+' image(s) failed to upload — see the error under the progress bars. Nothing has been saved yet; click Save Changes to try again.');
+      btn.disabled=false; btn.textContent='Save Changes'; return;
+    }
+    finalImages=[...finalImages,...uploaded];
+    window._adminEditImages=[...finalImages]; window._adminEditNewImages=[];
+  }
+  const oldImgCount=(sub.images||[]).length, imgsChanged=JSON.stringify((sub.images||[]).map(i=>i.url))!==JSON.stringify(finalImages.map(i=>i.url));
+  const notes=[]; if(catChanged)notes.push(`category changed from ${window._adminEditOriginalCategory} to ${newCategory}`); if(imgsChanged)notes.push(`images ${oldImgCount} → ${finalImages.length}`);
+  const now=nowStr(), newLog=[...(sub.auditLog||[]),{ts:now,by:'Admin',note:'Submission edited by admin'+(notes.length?' ('+notes.join('; ')+')':'')}];
   try{
-    await updateDoc(doc(db,'submissions',id),{category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog});
+    await updateDoc(doc(db,'submissions',id),{category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog,images:finalImages});
+    if(imgsChanged && sub.shopifyId) alert('Images saved in the portal. This piece is already live on Shopify, so please also update the photos on the Shopify product — the portal does not change the live listing.');
+    const updatedSub={...sub,category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog,images:finalImages};
+    if(window._adminEditContainerId==='artist-details' && window._artistSubs) window._artistSubs=window._artistSubs.map(s=>s.id===id?updatedSub:s);
     if(window._adminEditContainerId==='view-admin'){
-      const updated={...sub,category:newCategory,piece:newPiece,showIn:si.ids,showInNames:si.names,auditLog:newLog};
+      const updated=updatedSub;
       _adminSubs=_adminSubs.map(s=>s.id===id?updated:s);
     }
     (window._adminEditReturn||renderAdmin)();
