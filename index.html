@@ -2055,10 +2055,13 @@ function renderInvoiceList(invs, showFilters){
         </div>
         <span class="badge ${isPaid?'badge-approved':'badge-pending'}" ${isDraft?'style="background:#eef1f6;color:#3b4a66;border:1px solid #c9d2e3"':''}>${isPaid?'Paid':isDraft?'Draft — awaiting review':'Awaiting Payment'}</span>
       </div>
+      <div style="margin:0.75rem 0 1rem">
+        <div class="detail-label">Amount Owed to Artist</div>
+        <div style="font-size:39px;font-weight:800;line-height:1.15;color:var(--success);margin-top:4px">${fmt(inv.amountOwed)}</div>
+      </div>
       <div class="detail-grid">
         <div><div class="detail-label">Sale Price</div><div class="detail-value" style="font-weight:700">${fmt(inv.price)}</div></div>
         <div><div class="detail-label">AFC Commission (${inv.commissionPct||''}%)</div><div class="detail-value">${fmt(inv.afcCommission)}</div></div>
-        <div><div class="detail-label">Amount Owed to Artist</div><div class="detail-value" style="font-weight:700;color:var(--success)">${fmt(inv.amountOwed)}</div></div>
         ${isPaid&&inv.paidAt?`<div><div class="detail-label">Paid</div><div class="detail-value">${esc(inv.paidAt)}</div></div>`:''}
       </div>
       ${_isAdmin&&inv.bankDetails&&inv.bankDetails.accountNumber?`<div class="detail-grid" style="margin-top:0.5rem">
