@@ -1498,6 +1498,41 @@ window.submitAnother = function(){
     piece:{name:'',price:'',medium:'',edition:'One Off',editionNum:'',numDelivered:'',numOrder:'',leadTime:'',dimensions:'',weight:'',plinths:'',framed:'',frameDesc:'',glazed:''}});
 };
 
+// ── Structured postal address (shared by My Details and admin Contact Details) ──
+// Stored on the artist profile as postalAddress {line1,line2,town,county,postcode,country},
+// plus a joined multi-line copy in `address` for display and copying.
+const ADDR_KEYS=['line1','line2','town','county','postcode','country'];
+function profileAddr(p){
+  p=p||{};
+  if(p.postalAddress) return {country:'United Kingdom',...p.postalAddress};
+  // Older free-text address: put it on line 1 so nothing is lost
+  return {line1:String(p.address||'').replace(/\s*\n\s*/g,', '),line2:'',town:'',county:'',postcode:'',country:'United Kingdom'};
+}
+function addrToText(a){ return ADDR_KEYS.map(k=>(a&&a[k]||'').trim()).filter(Boolean).join('\n'); }
+function addrFieldsHtml(prefix, a){
+  a=a||{};
+  return `
+      <div class="form-row single"><div class="field"><label>Address Line 1</label><input id="${prefix}-line1" value="${esc(a.line1||'')}" placeholder="House name or number and street" autocomplete="address-line1"/></div></div>
+      <div class="form-row single"><div class="field"><label>Address Line 2 — optional</label><input id="${prefix}-line2" value="${esc(a.line2||'')}" placeholder="Village or area" autocomplete="address-line2"/></div></div>
+      <div class="form-row">
+        <div class="field"><label>Town / City</label><input id="${prefix}-town" value="${esc(a.town||'')}" autocomplete="address-level2"/></div>
+        <div class="field"><label>County — optional</label><input id="${prefix}-county" value="${esc(a.county||'')}" autocomplete="address-level1"/></div>
+      </div>
+      <div class="form-row">
+        <div class="field"><label>Postcode</label><input id="${prefix}-postcode" value="${esc(a.postcode||'')}" placeholder="e.g. IP13 6AA" autocomplete="postal-code" style="text-transform:uppercase"/></div>
+        <div class="field"><label>Country</label><input id="${prefix}-country" value="${esc(a.country||'United Kingdom')}" autocomplete="country-name"/></div>
+      </div>`;
+}
+// Returns {addr} or {error}. An address is optional, but if one is started it needs line 1, town and postcode.
+function readAddrFields(prefix){
+  const a={}; ADDR_KEYS.forEach(k=>{ const el=document.getElementById(prefix+'-'+k); a[k]=el?el.value.trim():''; });
+  a.postcode=a.postcode.toUpperCase().replace(/\s+/g,' ');
+  const started=['line1','line2','town','county','postcode'].some(k=>a[k]);
+  if(started && (!a.line1||!a.town||!a.postcode)) return {error:'Please complete Address Line 1, Town / City and Postcode (or leave the address blank).'};
+  if(!a.country) a.country='United Kingdom';
+  return {addr:a, started};
+}
+
 // ─────────────────────────────────────────
 // MY DETAILS (artist view) — contact details, bio and photo in one place
 // ─────────────────────────────────────────
@@ -1523,9 +1558,8 @@ async function renderMyDetails(){
         <div class="field"><label>Mobile Number</label><input id="md-mobile" value="${esc(a.mobile)}" placeholder="+44 7700 000000"/></div>
         <div class="field"><label>Website</label><input id="md-website" value="${esc(a.website)}" placeholder="https://yoursite.com"/></div>
       </div>
-      <div class="form-row single">
-        <div class="field"><label>Postal Address</label><textarea id="md-address" rows="4">${esc(a.address)}</textarea></div>
-      </div>
+      <div class="card-title" style="border-bottom:none;padding-bottom:0;margin:1rem 0 .5rem"><span class="pink-dot"></span> Postal Address</div>
+      ${addrFieldsHtml('md', profileAddr(p))}
     </div>
     <div class="card">
       <div class="card-title"><span class="pink-dot"></span> Bio &amp; Photo</div>
@@ -1593,11 +1627,13 @@ window.saveMyDetails = async function(){
     name:document.getElementById('md-name').value.trim(),
     mobile:document.getElementById('md-mobile').value.trim(),
     website:document.getElementById('md-website').value.trim(),
-    address:document.getElementById('md-address').value.trim(),
     bio:document.getElementById('md-bio').value.trim(),
     photoUrl:a.photoUrl||'',
   };
   if(!upd.name){ alert('Please enter your name.'); return; }
+  const ad=readAddrFields('md'); if(ad.error){ alert(ad.error); return; }
+  upd.postalAddress = ad.started ? ad.addr : null;
+  upd.address = ad.started ? addrToText(ad.addr) : '';
   if(wc(upd.bio)>200){ alert('Your bio must be 200 words or fewer.'); return; }
   const btn=document.getElementById('md-save-btn'), st=document.getElementById('md-save-status');
   btn.disabled=true; btn.textContent='Saving…';
@@ -2906,7 +2942,8 @@ async function renderArtistContactPanel(email, name, subs){
     email: (p && p.email) || email,
     mobile: (p && p.mobile) || fromSub('mobile'),
     website: (p && p.website) || fromSub('website'),
-    address: (p && p.address) || '',
+    postalAddress: profileAddr(p),
+    address: (p && p.postalAddress) ? addrToText(p.postalAddress) : ((p && p.address) || ''),
     contactNotes: (p && p.contactNotes) || '',
   };
   window._artistContact = c;
@@ -2944,7 +2981,8 @@ window.editArtistContact = function(){
       <div class="field"><label>Email (login — cannot be changed here)</label><input value="${esc(c.email||'')}" disabled/></div>
       <div class="field"><label>Mobile Number</label><input id="ac-mobile" value="${esc(c.mobile||'')}" placeholder="+44 7700 000000"/></div>
       <div class="field"><label>Website</label><input id="ac-website" value="${esc(c.website||'')}" placeholder="https://"/></div>
-      <div class="field"><label>Postal Address</label><textarea id="ac-address" rows="4" style="width:100%;font:inherit">${esc(c.address||'')}</textarea></div>
+      <div class="detail-label" style="margin:0.75rem 0 0.25rem">Postal Address</div>
+      ${addrFieldsHtml('ac', c.postalAddress)}
       <div class="field"><label>Notes (admin only)</label><textarea id="ac-notes" rows="3" style="width:100%;font:inherit">${esc(c.contactNotes||'')}</textarea></div>
       <div style="display:flex;gap:8px">
         <button class="btn btn-primary btn-sm" onclick="saveArtistContact()">Save contact details</button>
@@ -2957,10 +2995,12 @@ window.saveArtistContact = async function(){
   const upd = {
     mobile: document.getElementById('ac-mobile').value.trim(),
     website: document.getElementById('ac-website').value.trim(),
-    address: document.getElementById('ac-address').value.trim(),
     contactNotes: document.getElementById('ac-notes').value.trim(),
     lastEditedBy: 'admin', lastEditedByEmail: (_currentUser&&_currentUser.email)||'', updatedAt: nowStr(),
   };
+  const ad=readAddrFields('ac'); if(ad.error){ alert(ad.error); return; }
+  upd.postalAddress = ad.started ? ad.addr : null;
+  upd.address = ad.started ? addrToText(ad.addr) : '';
   try{
     if(c.id) await updateDoc(doc(db,'artists',c.id), upd);
     else await addDoc(collection(db,'artists'), { email: c.email.toLowerCase().trim(), name: c.name||'', ...upd, createdAt: nowStr() });
