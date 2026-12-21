@@ -1793,6 +1793,7 @@ async function renderSalesDashboard(force){
   </div>`;
 }
 function dashDonationsHtml(data, from, to){
+  const gbpP = n => { const r=Math.round(n*100)/100; return Number.isInteger(r) ? gbp0(r) : '£'+r.toLocaleString('en-GB',{minimumFractionDigits:2,maximumFractionDigits:2}); };
   const all=data.donations||[];
   const rows=all.filter(x=>x.date>=from && x.date<=to);
   window._dashDonations=rows;
@@ -1807,8 +1808,8 @@ function dashDonationsHtml(data, from, to){
     <div class="card-title"><span class="pink-dot"></span> Donations (website, via Stripe)</div>
     ${err}
     <div class="dash-tiles" style="margin-bottom:1rem">
-      ${tile('Donations received', gbp0(total), rows.length+' gift'+(rows.length===1?'':'s')+' in this period, net of refunds')}
-      ${tile('Gift Aid to claim', gbp0(gaClaimable), gaUnclaimed.length+' Gift-Aided gift'+(gaUnclaimed.length===1?'':'s')+' not yet claimed')}
+      ${tile('Donations received', gbpP(total), rows.length+' gift'+(rows.length===1?'':'s')+' in this period, net of refunds')}
+      ${tile('Gift Aid to claim', gbpP(gaClaimable), gaUnclaimed.length+' Gift-Aided gift'+(gaUnclaimed.length===1?'':'s')+' not yet claimed')}
       ${tile('Monthly donors', monthlyDonors, 'Gave monthly in this period')}
     </div>
     <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:1rem">
